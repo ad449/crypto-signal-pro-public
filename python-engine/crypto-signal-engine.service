@@ -1,0 +1,31 @@
+[Unit]
+Description=Crypto Signal Pro Engine — RSI Confluence + 140 Pairs + 15-min Market Scanner
+After=network-online.target media-adveeha-ad2.mount
+Wants=network-online.target
+Requires=media-adveeha-ad2.mount
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=adveeha
+Group=adveeha
+WorkingDirectory=/media/adveeha/ad2/extention/python-engine
+
+ExecStart=/usr/bin/python3 /media/adveeha/ad2/extention/python-engine/main.py
+
+Restart=always
+RestartSec=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=crypto-signal-engine
+
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/media/adveeha/ad2/extention/python-engine
+
+MemoryMax=512M
+CPUQuota=80%
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,35 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+coverage/
+.env
+*.xpi
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Database (contains live signal data — don't commit)
+python-engine/signals.db
+python-engine/*.db
+
+# Python cache
+python-engine/__pycache__/
+
+# Release binaries
+update-server/releases/
+
+# Secrets / credentials
+*.key
+*.pem
+secrets.*
+
+# Large files / installers
+*.deb
+*.rpm
+*.exe

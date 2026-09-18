@@ -1,0 +1,179 @@
+"""
+db.py — SQLite database for signal storage and performance tracking  (v2)
+
+Changes from v1:
+  • Added trail_activate and trail_distance columns
+  • init_db() runs ALTER TABLE migrations so existing signals.db is upgraded
+    without destroying historical data
+  • get_performance_stats() now returns profit_factor and avg_trail_r
+"""
+import sqlite3
+import json
+from datetime import datetime
+from pathlib import Path
+
+DB_PATH = Path(__file__).parent / "signals.db"
+
+
+def get_conn():
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_conn()
+
+    # Create table (first run)
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS signals (
+        id             TEXT PRIMARY KEY,
+        pair           TEXT NOT NULL,
+        timeframe      TEXT NOT NULL,
+        type           TEXT NOT NULL,
+        tier           TEXT NOT NULL,
+        confidence     INTEGER NOT NULL,
+        entry          REAL NOT NULL,
+        stop_loss      REAL NOT NULL,
+        take_profit    REAL NOT NULL,
+        risk_reward    REAL NOT NULL,
+        trail_activate REAL,
+        trail_distance REAL,
+        reasons        TEXT NOT NULL,
+        indicators     TEXT NOT NULL,
+        timestamp      INTEGER NOT NULL,
+        candle_time    INTEGER NOT NULL,
+        status         TEXT DEFAULT 'PENDING',
+        close_price    REAL,
+        closed_at      INTEGER,
+        rr_achieved    REAL,
+        source         TEXT DEFAULT 'live'
+    );
+
+    CREATE TABLE IF NOT EXISTS candle_cache (
+        key        TEXT PRIMARY KEY,
+        data       TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_signals_status    ON signals(status);
+    CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
+    CREATE INDEX IF NOT EXISTS idx_signals_pair      ON signals(pair, timeframe);
+    """)
+
+    # Safe migrations — ADD COLUMN only if not already present
+    # (needed when upgrading an existing signals.db from v1)
+    existing_cols = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(signals)").fetchall()
+    }
+    migrations = [
+        ("trail_activate", "ALTER TABLE signals ADD COLUMN trail_activate REAL"),
+        ("trail_distance", "ALTER TABLE signals ADD COLUMN trail_distance REAL"),
+    ]
+    for col, sql in migrations:
+        if col not in existing_cols:
+            conn.execute(sql)
+
+    conn.commit()
+    conn.close()
+
+
+def save_signal(sig: dict):
+    conn = get_conn()
+    conn.execute("""
+        INSERT OR REPLACE INTO signals
+        (id, pair, timeframe, type, tier, confidence,
+         entry, stop_loss, take_profit, risk_reward,
+         trail_activate, trail_distance,
+         reasons, indicators, timestamp, candle_time, status, source)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (
+        sig['id'],
+        sig['pair'],
+        sig['timeframe'],
+        sig['type'],
+        sig['tier'],
+        sig['confidence'],
+        sig['entry'],
+        sig['stopLoss'],
+        sig['takeProfit'],
+        sig['riskReward'],
+        sig.get('trailActivate'),    # price level where trailing activates
+        sig.get('trailDistance'),    # trailing gap in price units
+        json.dumps(sig['reasons']),
+        json.dumps(sig['indicators']),
+        sig['timestamp'],
+        sig['candleTime'],
+        'PENDING',
+        sig.get('source', 'live'),
+    ))
+    conn.commit()
+    conn.close()
+
+
+def get_recent_signals(limit: int = 50) -> list:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM signals ORDER BY timestamp DESC LIMIT ?", (limit,)
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_pending_signals() -> list:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM signals WHERE status='PENDING' ORDER BY timestamp DESC"
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def update_signal_outcome(sig_id: str, status: str,
+                          close_price: float, rr: float):
+    conn = get_conn()
+    conn.execute("""
+        UPDATE signals
+        SET status=?, close_price=?, closed_at=?, rr_achieved=?
+        WHERE id=?
+    """, (status, close_price,
+          int(datetime.now().timestamp() * 1000), rr, sig_id))
+    conn.commit()
+    conn.close()
+
+
+def get_performance_stats() -> dict:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM signals WHERE status IN ('WIN','LOSS','EXPIRED') "
+        "ORDER BY timestamp DESC"
+    ).fetchall()
+    conn.close()
+
+    results = [dict(r) for r in rows]
+    wins    = [r for r in results if r['status'] == 'WIN']
+    losses  = [r for r in results if r['status'] == 'LOSS']
+    total   = len(results)
+
+    win_rate     = round(len(wins) / total * 100, 1) if total > 0 else 0
+    avg_rr_win   = round(sum(r['rr_achieved'] or 0 for r in wins)   / len(wins),   2) if wins   else 0
+    avg_rr_loss  = round(sum(r['rr_achieved'] or 0 for r in losses) / len(losses), 2) if losses else 0
+    total_r_won  = sum(r['rr_achieved'] or 0 for r in wins)
+    total_r_lost = abs(sum(r['rr_achieved'] or 0 for r in losses))
+    profit_factor = round(total_r_won / total_r_lost, 2) if total_r_lost > 0 else (
+        99.0 if total_r_won > 0 else 0.0
+    )
+
+    return {
+        'total':         total,
+        'wins':          len(wins),
+        'losses':        len(losses),
+        'expired':       len([r for r in results if r['status'] == 'EXPIRED']),
+        'win_rate':      win_rate,
+        'avg_rr_win':    avg_rr_win,
+        'avg_rr_loss':   avg_rr_loss,
+        'profit_factor': profit_factor,
+        'total_r':       round(total_r_won - total_r_lost, 2),
+        'recent':        results[:20],
+    }

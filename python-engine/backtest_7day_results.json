@@ -1,0 +1,451 @@
+{
+  "generated": "2026-09-17T19:30:07.671701+00:00",
+  "pairs": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "XRPUSDT",
+    "BNBUSDT",
+    "DOGEUSDT",
+    "ADAUSDT",
+    "LINKUSDT"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "window": "7 days",
+  "elapsed_s": 11.9,
+  "stats": {
+    "total": 24,
+    "resolved": 24,
+    "wins": 20,
+    "losses": 4,
+    "expired": 0,
+    "wr": 83.3,
+    "ev": 0.308,
+    "pf": 2.85,
+    "total_r": 7.4,
+    "max_dd": 1.82,
+    "avg_rr_w": 0.57,
+    "avg_bars": 5.1,
+    "avg_conf": 67.5,
+    "trail_wins": 20,
+    "trail_saves": 18
+  },
+  "signals": [
+    {
+      "pair": "BTCUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 70,
+      "entry": 77732.25,
+      "sl": 75902.07215852,
+      "tp": 81941.65903539,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.19,
+      "bars": 18
+    },
+    {
+      "pair": "BTCUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 57,
+      "entry": 75824.01,
+      "sl": 74830.24892058,
+      "tp": 78109.66048266,
+      "rr": 2.3,
+      "patterns": [
+        "Bullish Harami"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.39,
+      "bars": 4
+    },
+    {
+      "pair": "BTCUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 58,
+      "entry": 76250.0,
+      "sl": 74834.82158969,
+      "tp": 79504.91034372,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.31,
+      "bars": 7
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "1h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 76,
+      "entry": 2481.05,
+      "sl": 2465.65289442,
+      "tp": 2528.38,
+      "rr": 3.07,
+      "patterns": [
+        "Tweezer Bottom"
+      ],
+      "outcome": "LOSS",
+      "rr_achieved": -1.0,
+      "bars": 2
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "1h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 74,
+      "entry": 2479.08,
+      "sl": 2460.11473805,
+      "tp": 2528.38,
+      "rr": 2.6,
+      "patterns": [
+        "\ud83d\udccd Bullish Pin Bar"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.53,
+      "bars": 1
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "1h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 70,
+      "entry": 2491.1,
+      "sl": 2460.10202413,
+      "tp": 2562.39534449,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udccd Bullish Pin Bar"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.43,
+      "bars": 4
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "1h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 75,
+      "entry": 2504.59,
+      "sl": 2460.0764867,
+      "tp": 2606.9710806,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing",
+        "\ud83d\udfe2 Bullish Marubozu"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.16,
+      "bars": 14
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 57,
+      "entry": 2422.61,
+      "sl": 2352.73866094,
+      "tp": 2583.31407984,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.52,
+      "bars": 7
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 60,
+      "entry": 2392.76,
+      "sl": 2352.69625659,
+      "tp": 2486.3,
+      "rr": 2.33,
+      "patterns": [
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.6,
+      "bars": 1
+    },
+    {
+      "pair": "ETHUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 59,
+      "entry": 2408.6,
+      "sl": 2352.47870255,
+      "tp": 2537.67898414,
+      "rr": 2.3,
+      "patterns": [
+        "Bullish Harami"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.3,
+      "bars": 2
+    },
+    {
+      "pair": "SOLUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 83,
+      "entry": 99.31,
+      "sl": 98.24508178,
+      "tp": 104.8625,
+      "rr": 5.21,
+      "patterns": [
+        "Bullish Harami",
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.42,
+      "bars": 1
+    },
+    {
+      "pair": "SOLUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 67,
+      "entry": 97.25,
+      "sl": 95.5400276,
+      "tp": 102.38,
+      "rr": 3.0,
+      "patterns": [
+        "Bullish Harami",
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.28,
+      "bars": 2
+    },
+    {
+      "pair": "SOLUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 56,
+      "entry": 98.02,
+      "sl": 95.54957482,
+      "tp": 103.70197793,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.47,
+      "bars": 4
+    },
+    {
+      "pair": "XRPUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 75,
+      "entry": 1.3429,
+      "sl": 1.32581659,
+      "tp": 1.39725,
+      "rr": 3.18,
+      "patterns": [
+        "Bullish Harami"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.65,
+      "bars": 1
+    },
+    {
+      "pair": "XRPUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 71,
+      "entry": 1.3745,
+      "sl": 1.31032993,
+      "tp": 1.52209116,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.2,
+      "bars": 17
+    },
+    {
+      "pair": "XRPUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 54,
+      "entry": 1.3564,
+      "sl": 1.31036147,
+      "tp": 1.46228862,
+      "rr": 2.3,
+      "patterns": [
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.18,
+      "bars": 13
+    },
+    {
+      "pair": "XRPUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 66,
+      "entry": 1.2974,
+      "sl": 1.25926749,
+      "tp": 1.40865,
+      "rr": 2.92,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "LOSS",
+      "rr_achieved": -1.0,
+      "bars": 4
+    },
+    {
+      "pair": "BNBUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "NORMAL",
+      "conf": 57,
+      "entry": 712.1,
+      "sl": 702.10071159,
+      "tp": 735.09836335,
+      "rr": 2.3,
+      "patterns": [
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.18,
+      "bars": 1
+    },
+    {
+      "pair": "DOGEUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 67,
+      "entry": 0.08291,
+      "sl": 0.08200558,
+      "tp": 0.08499017,
+      "rr": 2.3,
+      "patterns": [
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.61,
+      "bars": 1
+    },
+    {
+      "pair": "DOGEUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 70,
+      "entry": 0.08375,
+      "sl": 0.08201593,
+      "tp": 0.08773836,
+      "rr": 2.3,
+      "patterns": [
+        "Bullish Harami",
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 2.27,
+      "bars": 3
+    },
+    {
+      "pair": "LINKUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "GOLDEN",
+      "conf": 82,
+      "entry": 11.709,
+      "sl": 11.20578503,
+      "tp": 12.86639443,
+      "rr": 2.3,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing",
+        "Tweezer Bottom"
+      ],
+      "outcome": "LOSS",
+      "rr_achieved": -1.0,
+      "bars": 12
+    },
+    {
+      "pair": "LINKUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 79,
+      "entry": 10.76,
+      "sl": 10.70347071,
+      "tp": 11.502,
+      "rr": 13.13,
+      "patterns": [
+        "Inverted Hammer"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 2.34,
+      "bars": 1
+    },
+    {
+      "pair": "LINKUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 73,
+      "entry": 10.879,
+      "sl": 10.64072638,
+      "tp": 11.502,
+      "rr": 2.61,
+      "patterns": [
+        "\ud83d\udfe2 Bullish Engulfing"
+      ],
+      "outcome": "LOSS",
+      "rr_achieved": -1.0,
+      "bars": 1
+    },
+    {
+      "pair": "LINKUSDT",
+      "tf": "4h",
+      "type": "LONG",
+      "tier": "SILVER",
+      "conf": 65,
+      "entry": 10.931,
+      "sl": 10.57775769,
+      "tp": 11.74345731,
+      "rr": 2.3,
+      "patterns": [
+        "Tweezer Bottom"
+      ],
+      "outcome": "WIN",
+      "rr_achieved": 0.37,
+      "bars": 2
+    }
+  ]
+}

@@ -1,0 +1,122 @@
+:root {
+  --bg-primary: #0d1117;
+  --bg-secondary: #161b22;
+  --bg-card: #1c2128;
+  --bg-hover: #21262d;
+  --border: #30363d;
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted: #484f58;
+  --long: #26a69a;
+  --long-bg: rgba(38, 166, 154, 0.12);
+  --long-border: rgba(38, 166, 154, 0.3);
+  --short: #ef5350;
+  --short-bg: rgba(239, 83, 80, 0.12);
+  --short-border: rgba(239, 83, 80, 0.3);
+  --accent: #58a6ff;
+  --accent-dim: rgba(88, 166, 255, 0.15);
+  --radius: 8px;
+  --radius-sm: 4px;
+}
+.app { display: flex; flex-direction: column; height: 100%; min-height: 560px; }
+.header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-secondary); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+.header__logo { display: flex; align-items: center; gap: 8px; }
+.header__logo-icon { font-size: 18px; }
+.header__title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.header__subtitle { font-size: 11px; color: var(--text-secondary); }
+.header__actions { display: flex; gap: 8px; align-items: center; }
+.header__btn { background: none; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-secondary); cursor: pointer; padding: 4px 8px; font-size: 12px; transition: all 0.15s; }
+.header__btn:hover { background: var(--bg-hover); color: var(--text-primary); border-color: var(--accent); }
+.header__status { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; box-shadow: 0 0 6px #3fb950; animation: pulse 2s infinite; }
+.header__status--error { background: var(--short); box-shadow: 0 0 6px var(--short); animation: none; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+.tabs { display: flex; background: var(--bg-secondary); border-bottom: 1px solid var(--border); }
+.tab { flex: 1; padding: 8px; text-align: center; font-size: 12px; color: var(--text-secondary); cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s; }
+.tab:hover { color: var(--text-primary); background: var(--bg-hover); }
+.tab--active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.signal-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.signal-list--empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-secondary); padding: 32px; }
+.signal-list--empty-icon { font-size: 48px; opacity: 0.4; }
+.signal-list--empty-text { font-size: 13px; text-align: center; line-height: 1.5; }
+.signal-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; cursor: pointer; transition: all 0.15s; position: relative; overflow: hidden; }
+.signal-card:hover { background: var(--bg-hover); border-color: var(--accent); transform: translateY(-1px); }
+.signal-card--long { border-left: 3px solid var(--long); }
+.signal-card--short { border-left: 3px solid var(--short); }
+.signal-card__header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.signal-card__pair { font-size: 14px; font-weight: 700; color: var(--text-primary); }
+.signal-card__tf { font-size: 11px; color: var(--text-secondary); margin-left: 6px; background: var(--bg-secondary); padding: 2px 6px; border-radius: var(--radius-sm); }
+.signal-card__badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: var(--radius-sm); letter-spacing: 0.5px; }
+.signal-card__badge--long { background: var(--long-bg); color: var(--long); border: 1px solid var(--long-border); }
+.signal-card__badge--short { background: var(--short-bg); color: var(--short); border: 1px solid var(--short-border); }
+.signal-card__levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.level { display: flex; flex-direction: column; gap: 2px; }
+.level__label { font-size: 10px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
+.level__value { font-size: 12px; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.level__value--entry { color: var(--accent); }
+.level__value--sl { color: var(--short); }
+.level__value--tp { color: var(--long); }
+.signal-card__confidence { display: flex; align-items: center; gap: 8px; }
+.confidence-bar { flex: 1; height: 3px; background: var(--bg-secondary); border-radius: 2px; overflow: hidden; }
+.confidence-bar__fill { height: 100%; border-radius: 2px; transition: width 0.3s; }
+.confidence-bar__fill--long { background: var(--long); }
+.confidence-bar__fill--short { background: var(--short); }
+.confidence-label { font-size: 11px; color: var(--text-secondary); min-width: 32px; text-align: right; }
+.signal-card__reasons { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+.reason-tag { font-size: 10px; color: var(--text-secondary); background: var(--bg-secondary); border: 1px solid var(--border); padding: 2px 6px; border-radius: var(--radius-sm); }
+.signal-card__time { margin-top: 6px; font-size: 10px; color: var(--text-muted); }
+.chart-view { display: flex; flex-direction: column; height: 100%; }
+.chart-view__back { display: flex; align-items: center; gap: 6px; padding: 10px 16px; cursor: pointer; color: var(--accent); font-size: 13px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); }
+.chart-view__back:hover { background: var(--bg-hover); }
+.chart-view__info { padding: 10px 16px; background: var(--bg-secondary); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+.chart-view__title { font-size: 14px; font-weight: 700; }
+.chart-view__container { flex: 1; position: relative; min-height: 300px; background: #131722; }
+.chart-view__details { padding: 12px 16px; background: var(--bg-secondary); border-top: 1px solid var(--border); }
+.chart-details__levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 10px; }
+.chart-detail { display: flex; flex-direction: column; gap: 3px; }
+.chart-detail__label { font-size: 10px; color: var(--text-muted); text-transform: uppercase; }
+.chart-detail__value { font-size: 14px; font-weight: 700; }
+.chart-details__reasons { display: flex; flex-direction: column; gap: 4px; }
+.chart-details__reasons-title { font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+.reason-item { font-size: 12px; color: var(--text-primary); display: flex; align-items: center; gap: 6px; }
+.reason-item::before { content: "•"; color: var(--accent); }
+.settings { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+.settings__section-title { font-size: 12px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 10px; }
+.settings__grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.settings__item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; transition: all 0.15s; }
+.settings__item:hover { background: var(--bg-hover); }
+.settings__item--active { border-color: var(--accent); background: var(--accent-dim); }
+.settings__item-label { font-size: 12px; color: var(--text-primary); }
+.settings__slider-container { display: flex; align-items: center; gap: 12px; }
+.settings__slider { flex: 1; -webkit-appearance: none; height: 4px; background: var(--border); border-radius: 2px; outline: none; }
+.settings__slider::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); cursor: pointer; }
+.settings__slider-value { font-size: 14px; font-weight: 700; color: var(--accent); min-width: 36px; text-align: center; }
+.settings__save-btn { padding: 10px; background: var(--accent); color: #0d1117; border: none; border-radius: var(--radius); font-size: 13px; font-weight: 700; cursor: pointer; transition: opacity 0.15s; }
+.settings__save-btn:hover { opacity: 0.85; }
+.settings__toggle { display: flex; align-items: center; justify-content: space-between; padding: 10px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.toggle-switch { position: relative; width: 36px; height: 20px; }
+.toggle-switch input { opacity: 0; width: 0; height: 0; }
+.toggle-slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background: var(--border); border-radius: 20px; transition: 0.2s; }
+.toggle-slider:before { position: absolute; content: ""; height: 14px; width: 14px; left: 3px; bottom: 3px; background: white; border-radius: 50%; transition: 0.2s; }
+input:checked + .toggle-slider { background: var(--accent); }
+input:checked + .toggle-slider:before { transform: translateX(16px); }
+.loading { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; }
+.loading__spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading__text { font-size: 13px; color: var(--text-secondary); }
+
+/* ─── Signal Card Footer ─────────────────────────────────────────────────────*/
+.signal-card__footer { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.signal-card__time { font-size: 10px; color: var(--text-muted); }
+
+/* Apply to TradingView button */
+.signal-card__tv-btn {
+  font-size: 11px; font-weight: 600;
+  padding: 4px 10px; border-radius: var(--radius-sm);
+  cursor: pointer; border: 1px solid var(--border);
+  background: var(--bg-secondary); color: var(--text-secondary);
+  transition: all 0.15s; white-space: nowrap;
+}
+.signal-card__tv-btn:hover { background: var(--bg-hover); color: var(--text-primary); border-color: var(--accent); }
+.signal-card__tv-btn--long:hover  { border-color: var(--long);  color: var(--long); }
+.signal-card__tv-btn--short:hover { border-color: var(--short); color: var(--short); }
+.signal-card__tv-btn:active { transform: scale(0.96); }
