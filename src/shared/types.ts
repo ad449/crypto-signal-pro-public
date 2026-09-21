@@ -206,6 +206,45 @@ export interface TVDrawResponse {
   error?:  string;
 }
 
+// ─── Binance Trading ──────────────────────────────────────────────────────────
+
+export interface TradeRequest {
+  type:   'TRADE_ON_BINANCE';
+  signal: Signal;
+  params: TradeParams;
+}
+
+export interface TradeParams {
+  positionSize: number;   // USDT notional (auto-calculated from riskPerTrade / SL%)
+  leverage:     number;
+  marginType:   'ISOLATED' | 'CROSSED';
+}
+
+export interface TradeResponse {
+  success:       boolean;
+  orderId?:      string;
+  error?:        string;
+  filledPrice?:  number;
+  positionSize?: number;
+}
+
+export interface GetBinanceBalanceRequest  { type: 'GET_BINANCE_BALANCE'; }
+export interface GetBinanceBalanceResponse { balance: number; error?: string; }
+
+export interface GetOpenPositionsRequest   { type: 'GET_OPEN_POSITIONS'; }
+export interface GetOpenPositionsResponse  { positions: BinancePosition[]; error?: string; }
+
+export interface BinancePosition {
+  symbol:        string;
+  side:          'LONG' | 'SHORT';
+  entryPrice:    number;
+  markPrice:     number;
+  positionAmt:   number;
+  unrealizedPnl: number;
+  leverage:      number;
+  marginType:    string;
+}
+
 
 // ─── Signal Performance Tracking ─────────────────────────────────────────────
 
@@ -264,9 +303,26 @@ export type BackgroundRequest =
   | GetPerformanceRequest
   | RunBacktestRequest
   | ClearPerformanceRequest
+  | TradeRequest
+  | GetBinanceBalanceRequest
+  | GetOpenPositionsRequest
   | { type: 'GET_ENGINE_STATUS' };
 
 // ─── User Settings ────────────────────────────────────────────────────────────
+
+export interface BinanceConfig {
+  apiKey:          string;
+  apiSecret:       string;
+  testnet:         boolean;
+  leverage:        number;
+  marginType:      'ISOLATED' | 'CROSSED';
+  // ── Position sizing mode ──────────────────────────────────────────────────
+  // 'risk'    → max $ to lose if SL hits. Position = riskPerTrade ÷ SL%
+  // 'capital' → $ of own money to invest. Position = capitalPerTrade × leverage
+  sizeMode:        'risk' | 'capital';
+  riskPerTrade:    number;    // used when sizeMode='risk'    e.g. $1 → lose max $1 if SL hits
+  capitalPerTrade: number;    // used when sizeMode='capital' e.g. $20 × 5x = $100 notional
+}
 
 export interface UserSettings {
   activePairs:          CryptoPair[];
@@ -274,7 +330,19 @@ export interface UserSettings {
   confidenceThreshold:  number;
   notificationsEnabled: boolean;
   soundEnabled:         boolean;
+  binance:              BinanceConfig;
 }
+
+export const DEFAULT_BINANCE_CONFIG: BinanceConfig = {
+  apiKey:          '',
+  apiSecret:       '',
+  testnet:         false,
+  leverage:        5,
+  marginType:      'ISOLATED',
+  sizeMode:        'capital',
+  riskPerTrade:    1,
+  capitalPerTrade: 10,
+};
 
 export const DEFAULT_SETTINGS: UserSettings = {
   activePairs:          DEFAULT_PAIRS,
@@ -282,6 +350,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   confidenceThreshold:  60,
   notificationsEnabled: true,
   soundEnabled:         false,
+  binance:              DEFAULT_BINANCE_CONFIG,
 };
 
 export function makeCandleKey(pair: CryptoPair, tf: Timeframe): string {

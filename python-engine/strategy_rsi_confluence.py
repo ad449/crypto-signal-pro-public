@@ -59,6 +59,9 @@ from typing import List, Dict, Optional, Tuple
 # ── Parameters ─────────────────────────────────────────────────────────────────
 
 MIN_RR           = 2.3   # raised: filter out marginal R:R setups
+MAX_RR           = 4.0   # NEW: cap R:R — R:R > 4 means TP is unreachable in practice
+MIN_SL_PCT       = 0.003 # NEW: SL must be ≥ 0.3% from entry — avoid noise wicks
+MAX_SL_PCT       = 0.030 # NEW: SL can't be > 3% from entry — avoid oversized positions
 
 # ── Trailing Stop Parameters ───────────────────────────────────────────────────
 # These are embedded in every signal so the extension UI can display them
@@ -768,6 +771,11 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
         if sl_dist <= 0 or sl_dist > cur_atr * 4.0:
             continue
 
+        # NEW: SL distance % filters — avoid noise stops and oversized positions
+        sl_pct = sl_dist / close
+        if sl_pct < MIN_SL_PCT:   continue  # SL too tight — will be wicked out by noise
+        if sl_pct > MAX_SL_PCT:   continue  # SL too wide — position size too small to matter
+
         # TP: S/R level if achieves MIN_RR, else 2.3× SL distance
         sr_tp = _next_sr(close, sr_levels, 'below' if is_sell else 'above', 0.004)
         tp_from_sr = False
@@ -778,6 +786,10 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
 
         rr = round(abs(tp - close) / sl_dist, 2)
         if rr < MIN_RR: continue
+        if rr > MAX_RR:
+            # Cap TP at MAX_RR — don't set unreachable targets
+            tp = (close + sl_dist * MAX_RR) if not is_sell else (close - sl_dist * MAX_RR)
+            rr = MAX_RR
 
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         # TIER UPGRADE: Combine RSI tier with pattern/confluence strength

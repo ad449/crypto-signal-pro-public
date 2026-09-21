@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import type { UserSettings, CryptoPair, Timeframe } from '../../shared/types';
+import browser from 'webextension-polyfill';
+import type { UserSettings, CryptoPair, Timeframe, BinanceConfig } from '../../shared/types';
+import { DEFAULT_BINANCE_CONFIG } from '../../shared/types';
 
 interface Props {
   settings: UserSettings;
@@ -15,7 +17,6 @@ const ENGINE_TIMEFRAMES: Timeframe[] = ['15m', '30m', '4h', '6h'];
 const SettingsPanel: React.FC<Props> = ({ settings, onSave, onCancel }) => {
   const [activePairs, setActivePairs]         = useState<CryptoPair[]>(settings.activePairs);
   const [activeTimeframes, setActiveTimeframes] = useState<Timeframe[]>(
-    // Only keep timeframes that the engine supports
     settings.activeTimeframes.filter(tf => ENGINE_TIMEFRAMES.includes(tf as Timeframe)).length > 0
       ? settings.activeTimeframes.filter(tf => ENGINE_TIMEFRAMES.includes(tf as Timeframe))
       : ENGINE_TIMEFRAMES
@@ -25,6 +26,14 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSave, onCancel }) => {
   );
   const [notificationsEnabled, setNotificationsEnabled] = useState(settings.notificationsEnabled);
   const [soundEnabled, setSoundEnabled]               = useState(settings.soundEnabled);
+
+  // Binance config state
+  const [binance, setBinance] = useState<BinanceConfig>(
+    settings.binance ?? DEFAULT_BINANCE_CONFIG
+  );
+  const [showSecret, setShowSecret]       = useState(false);
+  const [testingConn, setTestingConn]     = useState(false);
+  const [connResult, setConnResult]       = useState<{ ok: boolean; balance?: number; error?: string } | null>(null);
 
   // Engine live data
   const [enginePairs, setEnginePairs]       = useState<CryptoPair[]>([]);
@@ -82,7 +91,27 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSave, onCancel }) => {
   const clearAllPairs   = () => setActivePairs(enginePairs.slice(0, 1));
 
   const handleSave = () => {
-    onSave({ activePairs, activeTimeframes, confidenceThreshold, notificationsEnabled, soundEnabled });
+    onSave({ activePairs, activeTimeframes, confidenceThreshold, notificationsEnabled, soundEnabled, binance });
+  };
+
+  const handleTestConnection = async () => {
+    if (!binance.apiKey || !binance.apiSecret) {
+      setConnResult({ ok: false, error: 'Enter API key and secret first' });
+      return;
+    }
+    setTestingConn(true);
+    setConnResult(null);
+    try {
+      const resp = await browser.runtime.sendMessage({
+        type: 'TEST_BINANCE_CONNECTION',
+        config: binance,
+      }) as { ok: boolean; balance?: number; error?: string };
+      setConnResult(resp);
+    } catch {
+      setConnResult({ ok: false, error: 'Extension error — try again' });
+    } finally {
+      setTestingConn(false);
+    }
   };
 
   // Pairs to display (filtered)
@@ -251,6 +280,243 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSave, onCancel }) => {
               aria-label="Enable sound alerts" />
             <span className="toggle-slider" />
           </label>
+        </div>
+      </div>
+
+      {/* ── Binance Integration ─────────────────────────────────────────────── */}
+      <div>
+        <div className="settings__section-title">🔗 Binance Futures Integration</div>
+
+        {/* Connection status */}
+        {connResult && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            background: connResult.ok ? '#0d2818' : '#2d1b1b',
+            border: `1px solid ${connResult.ok ? '#238636' : '#f85149'}`,
+            borderRadius: 8, padding: '8px 12px', marginBottom: 10,
+          }}>
+            <span>{connResult.ok ? '✅' : '❌'}</span>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: connResult.ok ? '#3fb950' : '#f85149' }}>
+                {connResult.ok ? 'Connected successfully' : 'Connection failed'}
+              </div>
+              {connResult.ok && connResult.balance !== undefined && (
+                <div style={{ fontSize: 11, color: '#8b949e' }}>
+                  Available balance: <strong style={{ color: '#3fb950' }}>${connResult.balance.toFixed(2)} USDT</strong>
+                </div>
+              )}
+              {!connResult.ok && (
+                <div style={{ fontSize: 11, color: '#8b949e' }}>{connResult.error}</div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* API Key */}
+        <div style={{ marginBottom: 8 }}>
+          <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 4 }}>
+            API Key
+          </label>
+          <input
+            type="text"
+            placeholder="Paste your Binance Futures API key…"
+            value={binance.apiKey}
+            onChange={e => setBinance(b => ({ ...b, apiKey: e.target.value.trim() }))}
+            style={{
+              width: '100%', boxSizing: 'border-box',
+              background: '#1c2128', border: '1px solid #30363d', borderRadius: 6,
+              color: '#e6edf3', fontSize: 12, padding: '7px 10px',
+              fontFamily: 'monospace',
+            }}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </div>
+
+        {/* API Secret */}
+        <div style={{ marginBottom: 8 }}>
+          <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 4 }}>
+            API Secret
+          </label>
+          <div style={{ position: 'relative' }}>
+            <input
+              type={showSecret ? 'text' : 'password'}
+              placeholder="Paste your Binance Futures API secret…"
+              value={binance.apiSecret}
+              onChange={e => setBinance(b => ({ ...b, apiSecret: e.target.value.trim() }))}
+              style={{
+                width: '100%', boxSizing: 'border-box',
+                background: '#1c2128', border: '1px solid #30363d', borderRadius: 6,
+                color: '#e6edf3', fontSize: 12, padding: '7px 36px 7px 10px',
+                fontFamily: 'monospace',
+              }}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button
+              onClick={() => setShowSecret(s => !s)}
+              style={{
+                position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
+                background: 'none', border: 'none', cursor: 'pointer',
+                fontSize: 14, color: '#8b949e', padding: 0,
+              }}
+              aria-label={showSecret ? 'Hide secret' : 'Show secret'}
+            >
+              {showSecret ? '🙈' : '👁️'}
+            </button>
+          </div>
+        </div>
+
+        {/* Leverage + Margin type row */}
+        <div style={{ display: 'flex', gap: 10, marginBottom: 8 }}>
+          <div style={{ flex: 1 }}>
+            <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 4 }}>
+              Leverage
+            </label>
+            <select
+              value={binance.leverage}
+              onChange={e => setBinance(b => ({ ...b, leverage: Number(e.target.value) }))}
+              style={{
+                width: '100%', background: '#1c2128', border: '1px solid #30363d',
+                borderRadius: 6, color: '#e6edf3', fontSize: 12, padding: '7px 10px',
+              }}
+            >
+              {[1,2,3,5,10,15,20,25].map(l => (
+                <option key={l} value={l}>{l}x</option>
+              ))}
+            </select>
+          </div>
+          <div style={{ flex: 1 }}>
+            <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 4 }}>
+              Margin Type
+            </label>
+            <select
+              value={binance.marginType}
+              onChange={e => setBinance(b => ({ ...b, marginType: e.target.value as 'ISOLATED' | 'CROSSED' }))}
+              style={{
+                width: '100%', background: '#1c2128', border: '1px solid #30363d',
+                borderRadius: 6, color: '#e6edf3', fontSize: 12, padding: '7px 10px',
+              }}
+            >
+              <option value="ISOLATED">Isolated</option>
+              <option value="CROSSED">Cross</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Position sizing mode toggle */}
+        <div style={{ marginBottom: 12 }}>
+          <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 6 }}>
+            Position Sizing Mode
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {(['capital', 'risk'] as const).map(mode => (
+              <button
+                key={mode}
+                onClick={() => setBinance(b => ({ ...b, sizeMode: mode }))}
+                style={{
+                  flex: 1, padding: '8px', borderRadius: 8, fontSize: 12,
+                  fontWeight: 600, cursor: 'pointer',
+                  background: binance.sizeMode === mode ? 'rgba(88,166,255,0.2)' : '#0d1117',
+                  border: `1px solid ${binance.sizeMode === mode ? '#58a6ff' : '#30363d'}`,
+                  color: binance.sizeMode === mode ? '#58a6ff' : '#8b949e',
+                }}
+              >
+                {mode === 'capital' ? '💰 My Capital' : '🎯 Fixed Risk'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Capital mode */}
+        {binance.sizeMode === 'capital' && (
+          <div style={{ marginBottom: 10 }}>
+            <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 4 }}>
+              My Capital per Trade (USDT)
+            </label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+              {[5, 10, 20, 50, 100, 200].map(v => (
+                <button key={v} onClick={() => setBinance(b => ({ ...b, capitalPerTrade: v }))}
+                  style={{
+                    padding: '5px 12px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
+                    background: binance.capitalPerTrade === v ? 'rgba(88,166,255,0.2)' : 'none',
+                    border: `1px solid ${binance.capitalPerTrade === v ? '#58a6ff' : '#30363d'}`,
+                    color: binance.capitalPerTrade === v ? '#58a6ff' : '#8b949e',
+                  }}
+                >${v}</button>
+              ))}
+            </div>
+            <div style={{ fontSize: 11, color: '#484f58', padding: '6px 10px', background: '#0d1117', borderRadius: 6 }}>
+              Invest <strong style={{ color: '#58a6ff' }}>${binance.capitalPerTrade}</strong> of your money
+              {' '}× <strong style={{ color: '#58a6ff' }}>{binance.leverage}x</strong> leverage
+              {' '}= <strong style={{ color: '#3fb950' }}>${binance.capitalPerTrade * binance.leverage}</strong> notional position
+            </div>
+          </div>
+        )}
+
+        {/* Risk mode */}
+        {binance.sizeMode === 'risk' && (
+          <div style={{ marginBottom: 10 }}>
+            <label style={{ fontSize: 11, color: '#8b949e', display: 'block', marginBottom: 4 }}>
+              Max Loss per Trade if SL Hits (USDT)
+            </label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+              {[1, 2, 5, 10, 20, 50].map(v => (
+                <button key={v} onClick={() => setBinance(b => ({ ...b, riskPerTrade: v }))}
+                  style={{
+                    padding: '5px 12px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
+                    background: binance.riskPerTrade === v ? 'rgba(248,81,73,0.2)' : 'none',
+                    border: `1px solid ${binance.riskPerTrade === v ? '#f85149' : '#30363d'}`,
+                    color: binance.riskPerTrade === v ? '#f85149' : '#8b949e',
+                  }}
+                >${v}</button>
+              ))}
+            </div>
+            <div style={{ fontSize: 11, color: '#484f58', padding: '6px 10px', background: '#0d1117', borderRadius: 6 }}>
+              If SL hits → lose max <strong style={{ color: '#f85149' }}>${binance.riskPerTrade}</strong>.
+              {' '}Position size = ${binance.riskPerTrade} ÷ SL% (auto-calculated per signal)
+            </div>
+          </div>
+        )}
+
+        {/* Testnet toggle */}
+        <div className="settings__toggle" style={{ marginBottom: 10 }}>
+          <div>
+            <span style={{ fontSize: 13, color: '#e6edf3' }}>Use Testnet</span>
+            <div style={{ fontSize: 11, color: '#8b949e' }}>
+              Safe for testing — no real funds
+            </div>
+          </div>
+          <label className="toggle-switch">
+            <input type="checkbox" checked={binance.testnet}
+              onChange={e => setBinance(b => ({ ...b, testnet: e.target.checked }))}
+              aria-label="Use Binance testnet" />
+            <span className="toggle-slider" />
+          </label>
+        </div>
+
+        {/* Test connection button */}
+        <button
+          onClick={handleTestConnection}
+          disabled={testingConn}
+          style={{
+            width: '100%', padding: '9px', borderRadius: 8, fontSize: 13,
+            cursor: testingConn ? 'wait' : 'pointer',
+            background: 'rgba(88,166,255,0.12)',
+            border: '1px solid rgba(88,166,255,0.4)',
+            color: '#58a6ff', fontWeight: 600,
+          }}
+        >
+          {testingConn ? '⏳ Testing connection…' : '🔌 Test Connection'}
+        </button>
+
+        {/* Security notice */}
+        <div style={{
+          fontSize: 11, color: '#484f58', marginTop: 8, padding: '6px 10px',
+          background: '#161b22', borderRadius: 6, border: '1px solid #21262d',
+        }}>
+          🔒 Keys stored locally in browser storage only. Never sent anywhere except Binance API.
+          Use <strong style={{ color: '#8b949e' }}>Futures API keys</strong> with IP whitelist enabled.
         </div>
       </div>
 

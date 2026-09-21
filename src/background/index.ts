@@ -20,7 +20,13 @@ import type {
   GetSignalsResponse, GetCandlesResponse, GetSignalDetailResponse,
   IndicatorResult, SignalOutcome, PerformanceStats,
 } from '../shared/types';
-import { DEFAULT_SETTINGS, makeCandleKey } from '../shared/types';
+import { DEFAULT_SETTINGS, DEFAULT_BINANCE_CONFIG, makeCandleKey } from '../shared/types';
+import {
+  executeTradeFromSignal,
+  testConnection,
+  getFuturesBalance,
+  getOpenPositions,
+} from './binanceApi';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -616,6 +622,8 @@ async function fetchPythonSignals(): Promise<void> {
         if (first) lastPythonSignalIds.delete(first);
       }
       emitSignal(sig);
+      // Also sync ALL signals (incl. PENDING) into performance outcomes immediately
+      runBacktest().catch(() => {});
     }
   } catch {
     // Python engine not available — silent fail, use built-in engine
@@ -798,6 +806,46 @@ browser.runtime.onMessage.addListener(
         reply({ success: true });
         break;
 
+      // ── Binance Trading ──────────────────────────────────────────────────
+      case 'TRADE_ON_BINANCE': {
+        const { signal: tradeSig } = msg as { signal: Signal; params: any };
+        const cfg = settings.binance;
+        if (!cfg?.apiKey || !cfg?.apiSecret) {
+          reply({ success: false, error: 'Binance API key not configured. Go to Settings → Binance.' });
+          break;
+        }
+        executeTradeFromSignal(cfg, tradeSig)
+          .then(result => reply(result))
+          .catch(e  => reply({ success: false, error: String(e) }));
+        return true; // async reply
+      }
+
+      case 'TEST_BINANCE_CONNECTION': {
+        const { config: testCfg } = msg as { config: import('../shared/types').BinanceConfig };
+        testConnection(testCfg)
+          .then(result => reply(result))
+          .catch(e     => reply({ ok: false, error: String(e) }));
+        return true; // async reply
+      }
+
+      case 'GET_BINANCE_BALANCE': {
+        const cfg = settings.binance;
+        if (!cfg?.apiKey) { reply({ balance: 0, error: 'API key not configured' }); break; }
+        getFuturesBalance(cfg)
+          .then(balance => reply({ balance }))
+          .catch(e      => reply({ balance: 0, error: String(e) }));
+        return true;
+      }
+
+      case 'GET_OPEN_POSITIONS': {
+        const cfg = settings.binance;
+        if (!cfg?.apiKey) { reply({ positions: [], error: 'API key not configured' }); break; }
+        getOpenPositions(cfg)
+          .then(positions => reply({ positions }))
+          .catch(e        => reply({ positions: [], error: String(e) }));
+        return true;
+      }
+      // ────────────────────────────────────────────────────────────────────
 
       case 'GET_ENGINE_STATUS':
         reply({
@@ -834,7 +882,11 @@ browser.runtime.onInstalled.addListener(() => {
   try {
     // Step 1 — load stored settings (fast)
     const sd = await browser.storage.sync.get('settings').catch(() => ({}));
-    if ((sd as any).settings) settings = { ...DEFAULT_SETTINGS, ...(sd as any).settings as UserSettings };
+    if ((sd as any).settings) settings = {
+      ...DEFAULT_SETTINGS,
+      ...(sd as any).settings as UserSettings,
+      binance: { ...DEFAULT_BINANCE_CONFIG, ...((sd as any).settings as UserSettings).binance },
+    };
 
     // Step 2 — load stored signals (fast)
     const ld = await browser.storage.local.get('recentSignals').catch(() => ({}));
@@ -848,6 +900,8 @@ browser.runtime.onInstalled.addListener(() => {
     // Everything is handled server-side by the Python engine on port 8732.
     // Step 3 — start Python polling after 1s
     setTimeout(() => startPythonPolling(), 1_000);
+    // Auto-sync performance data from engine on startup (after 5s)
+    setTimeout(() => runBacktest().catch(() => {}), 5_000);
     schedulePerfChecks();
 
     console.log('[BG] Startup complete — using Python RSI Confluence engine exclusively');

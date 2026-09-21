@@ -1,0 +1,46 @@
+[Unit]
+Description=Crypto Signal Pro Auto-Trading Bot
+Documentation=https://github.com/ad449/crypto-signal-pro
+# Start after network, drive mount, AND the engine service is up
+After=network-online.target media-adveeha-ad2.mount crypto-signal-engine.service
+Wants=network-online.target
+Requires=media-adveeha-ad2.mount
+# Wait for engine to be fully running before starting bot
+After=crypto-signal-engine.service
+
+[Service]
+Type=simple
+User=adveeha
+Group=adveeha
+WorkingDirectory=/media/adveeha/ad2/extention/python-engine
+
+# Wait for engine API to be ready (up to 120s)
+ExecStartPre=/bin/bash -c '\
+  for i in $(seq 1 24); do \
+    curl -sf http://localhost:8732/health > /dev/null 2>&1 && exit 0; \
+    sleep 5; \
+  done; \
+  echo "Engine not ready after 120s"; exit 1'
+
+# Default: paper mode (safe). Change to --live when ready for real trading
+ExecStart=/usr/bin/python3 /media/adveeha/ad2/extention/python-engine/bot.py
+
+# Restart on crash (not on clean exit)
+Restart=on-failure
+RestartSec=15
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=crypto-signal-bot
+
+# Environment
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/media/adveeha/ad2/extention/python-engine
+
+# Resource limits
+MemoryMax=256M
+CPUQuota=30%
+
+[Install]
+WantedBy=multi-user.target

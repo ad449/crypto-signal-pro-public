@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import browser from 'webextension-polyfill';
 import type { Signal, SignalTier } from '../../shared/types';
 import { TIER_LABELS } from '../../shared/types';
 
@@ -55,6 +56,41 @@ const SignalCard: React.FC<Props> = ({ signal, onClick, onApplyToTV }) => {
   const hasTrail    = !!signal.trailActivate && signal.trailActivate > 0;
   const trailR      = signal.trailActivateR ?? 0.5;
   const trailDistR  = signal.trailDistanceR ?? 0.35;
+
+  // ── Trade modal state ──────────────────────────────────────────────────────
+  const [showTradeModal, setShowTradeModal] = useState(false);
+  const [trading,   setTrading]   = useState(false);
+  const [tradeResult, setTradeResult] = useState<{
+    success: boolean;
+    filledPrice?: number;
+    positionSize?: number;
+    notional?: number;
+    marginUsed?: number;
+    slOrderId?: string;
+    tpOrderId?: string;
+    trailOrderId?: string;
+    error?: string;
+  } | null>(null);
+
+  const handleTrade = async () => {
+    setTrading(true);
+    setTradeResult(null);
+    try {
+      const resp = await browser.runtime.sendMessage({
+        type:   'TRADE_ON_BINANCE',
+        signal,
+        params: {},   // background uses saved settings for leverage/margin/risk
+      }) as typeof tradeResult;
+      setTradeResult(resp);
+    } catch (e: any) {
+      setTradeResult({ success: false, error: e?.message ?? 'Extension error' });
+    } finally {
+      setTrading(false);
+    }
+  };
+
+  const openModal  = (e: React.MouseEvent) => { e.stopPropagation(); setShowTradeModal(true); setTradeResult(null); };
+  const closeModal = (e: React.MouseEvent) => { e.stopPropagation(); setShowTradeModal(false); setTradeResult(null); };
 
   return (
     <div
@@ -235,15 +271,223 @@ const SignalCard: React.FC<Props> = ({ signal, onClick, onApplyToTV }) => {
       {/* ── Footer ── */}
       <div className="signal-card__footer">
         <span className="signal-card__time">{formatTime(signal.timestamp)}</span>
-        <button
-          className={`signal-card__tv-btn signal-card__tv-btn--${sideClass}`}
-          onClick={e => { e.stopPropagation(); onApplyToTV(); }}
-          title={`Draw ${signal.type} on TradingView`}
-          aria-label="Apply to TradingView"
-        >
-          📈 Apply to TV
-        </button>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            className={`signal-card__tv-btn signal-card__tv-btn--${sideClass}`}
+            onClick={e => { e.stopPropagation(); onApplyToTV(); }}
+            title={`Draw ${signal.type} on TradingView`}
+            aria-label="Apply to TradingView"
+          >
+            📈 Apply to TV
+          </button>
+          <button
+            onClick={openModal}
+            title="Trade on Binance Futures"
+            aria-label="Trade on Binance"
+            style={{
+              padding: '5px 10px', borderRadius: 6, fontSize: 11,
+              fontWeight: 700, cursor: 'pointer', border: 'none',
+              background: isLong
+                ? 'linear-gradient(135deg,#0d4f1c,#1a7a2e)'
+                : 'linear-gradient(135deg,#4f0d0d,#7a1a1a)',
+              color: '#fff',
+              boxShadow: isLong ? '0 0 8px rgba(63,185,80,0.3)' : '0 0 8px rgba(248,81,73,0.3)',
+            }}
+          >
+            🔶 Trade
+          </button>
+        </div>
       </div>
+
+      {/* ── Trade Modal ── */}
+      {showTradeModal && (
+        <div
+          onClick={e => e.stopPropagation()}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 999,
+            background: 'rgba(0,0,0,0.75)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }}
+        >
+          <div style={{
+            background: '#161b22', border: '1px solid #30363d',
+            borderRadius: 14, padding: 20, width: 340, maxWidth: '95vw',
+            boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
+          }}>
+            {/* Modal header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 700, color: '#e6edf3' }}>
+                  {isLong ? '📈 LONG' : '📉 SHORT'} {signal.pair.replace('USDT', '/USDT')}
+                </div>
+                <div style={{ fontSize: 11, color: '#8b949e', marginTop: 2 }}>
+                  Binance Futures · {signal.timeframe.toUpperCase()} · {signal.confidence}% confidence
+                </div>
+              </div>
+              <button onClick={closeModal} style={{
+                background: 'none', border: 'none', color: '#8b949e',
+                fontSize: 18, cursor: 'pointer', lineHeight: 1,
+              }}>✕</button>
+            </div>
+
+            {/* Order summary */}
+            {!tradeResult && (
+              <>
+                <div style={{
+                  background: '#0d1117', borderRadius: 10, padding: 12,
+                  border: '1px solid #21262d', marginBottom: 12,
+                }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 12px' }}>
+                    {[
+                      { label: 'Entry',       value: `$${formatPrice(signal.entry)}`,      color: '#e6edf3' },
+                      { label: 'Stop Loss',   value: `$${formatPrice(signal.stopLoss)}`,   color: '#f85149' },
+                      { label: 'Take Profit', value: `$${formatPrice(signal.takeProfit)}`, color: '#3fb950' },
+                      { label: 'R:R',         value: `1:${signal.riskReward.toFixed(1)}`,  color: '#58a6ff' },
+                    ].map(({ label, value, color }) => (
+                      <div key={label}>
+                        <div style={{ fontSize: 10, color: '#484f58', marginBottom: 2 }}>{label}</div>
+                        <div style={{ fontSize: 13, fontWeight: 700, color }}>{value}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {hasTrail && (
+                    <div style={{
+                      marginTop: 10, paddingTop: 8, borderTop: '1px solid #21262d',
+                      fontSize: 11, color: '#26a69a',
+                    }}>
+                      🎯 Trailing stop activates @ <strong>${formatPrice(signal.trailActivate!)}</strong>
+                      {' '}· gap <strong>{trailDistR}R</strong>
+                    </div>
+                  )}
+                </div>
+
+                {/* Orders that will be placed */}
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 6, fontWeight: 600 }}>
+                    Orders that will be placed:
+                  </div>
+                  {[
+                    { icon: '⚡', label: 'Market Entry',          desc: `${isLong ? 'BUY' : 'SELL'} at market price` },
+                    { icon: '🛑', label: 'Stop Loss (STOP_MARKET)', desc: `$${formatPrice(signal.stopLoss)}` },
+                    { icon: '✅', label: 'Take Profit (TP_MARKET)', desc: `$${formatPrice(signal.takeProfit)}` },
+                    ...(hasTrail ? [{ icon: '🎯', label: 'Trailing Stop',             desc: `Activates @ $${formatPrice(signal.trailActivate!)}` }] : []),
+                  ].map(({ icon, label, desc }) => (
+                    <div key={label} style={{
+                      display: 'flex', alignItems: 'center', gap: 8,
+                      padding: '5px 0', borderBottom: '1px solid #21262d',
+                    }}>
+                      <span style={{ fontSize: 14 }}>{icon}</span>
+                      <div style={{ flex: 1 }}>
+                        <span style={{ fontSize: 12, color: '#e6edf3' }}>{label}</span>
+                      </div>
+                      <span style={{ fontSize: 11, color: '#8b949e' }}>{desc}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{
+                  fontSize: 11, color: '#484f58', marginBottom: 14,
+                  padding: '6px 10px', background: '#0d1117', borderRadius: 6,
+                }}>
+                  ⚠️ Position size calculated from <strong style={{ color: '#8b949e' }}>Risk per Trade</strong> in Settings.
+                  Leverage + margin type applied automatically.
+                </div>
+
+                {/* Confirm button */}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button onClick={closeModal} style={{
+                    flex: 1, padding: '10px', borderRadius: 8, cursor: 'pointer',
+                    background: 'none', border: '1px solid #30363d', color: '#8b949e', fontSize: 13,
+                  }}>
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleTrade}
+                    disabled={trading}
+                    style={{
+                      flex: 2, padding: '10px', borderRadius: 8, fontSize: 14,
+                      fontWeight: 700, cursor: trading ? 'wait' : 'pointer', border: 'none',
+                      background: isLong
+                        ? 'linear-gradient(135deg,#0d4f1c,#1a7a2e)'
+                        : 'linear-gradient(135deg,#4f0d0d,#7a1a1a)',
+                      color: '#fff',
+                      opacity: trading ? 0.7 : 1,
+                    }}
+                  >
+                    {trading ? '⏳ Placing orders…' : `🔶 Confirm ${signal.type}`}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Result screen */}
+            {tradeResult && (
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 48, marginBottom: 12 }}>
+                  {tradeResult.success ? '✅' : '❌'}
+                </div>
+                {tradeResult.success ? (
+                  <>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: '#3fb950', marginBottom: 8 }}>
+                      Trade Placed Successfully!
+                    </div>
+                    <div style={{
+                      background: '#0d2818', border: '1px solid #238636',
+                      borderRadius: 10, padding: 12, marginBottom: 14, textAlign: 'left',
+                    }}>
+                      {[
+                        { label: 'Filled @',      value: tradeResult.filledPrice ? `$${formatPrice(tradeResult.filledPrice)}` : '—' },
+                        { label: 'Position size', value: tradeResult.positionSize ? `${tradeResult.positionSize} coins` : '—' },
+                        { label: 'Notional',      value: tradeResult.notional     ? `$${tradeResult.notional.toFixed(2)}` : '—' },
+                        { label: 'Margin used',   value: tradeResult.marginUsed   ? `$${tradeResult.marginUsed.toFixed(2)}` : '—' },
+                        { label: 'SL order',      value: tradeResult.slOrderId ?? '—' },
+                        { label: 'TP order',      value: tradeResult.tpOrderId  ?? '—' },
+                        ...(tradeResult.trailOrderId
+                          ? [{ label: 'Trailing stop', value: tradeResult.trailOrderId }]
+                          : []),
+                      ].map(({ label, value }) => (
+                        <div key={label} style={{
+                          display: 'flex', justifyContent: 'space-between',
+                          fontSize: 12, padding: '4px 0', borderBottom: '1px solid rgba(255,255,255,0.05)',
+                        }}>
+                          <span style={{ color: '#8b949e' }}>{label}</span>
+                          <span style={{ color: '#e6edf3', fontFamily: 'monospace', fontSize: 11 }}>{value}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 14 }}>
+                      All orders active. Check Binance Futures for details.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: '#f85149', marginBottom: 8 }}>
+                      Trade Failed
+                    </div>
+                    <div style={{
+                      background: '#2d1b1b', border: '1px solid #f85149',
+                      borderRadius: 10, padding: 12, marginBottom: 14,
+                      fontSize: 12, color: '#f85149', textAlign: 'left',
+                    }}>
+                      {tradeResult.error}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 14 }}>
+                      Check Settings → Binance for API key and balance.
+                    </div>
+                  </>
+                )}
+                <button onClick={closeModal} style={{
+                  width: '100%', padding: '10px', borderRadius: 8, cursor: 'pointer',
+                  background: tradeResult.success ? '#238636' : '#30363d',
+                  border: 'none', color: '#fff', fontSize: 13, fontWeight: 600,
+                }}>
+                  {tradeResult.success ? '🎉 Done' : '← Back'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

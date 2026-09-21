@@ -397,6 +397,7 @@ const PerformancePage: React.FC = () => {
 
   // Filter + sort outcomes
   const filtered = outcomes
+    .filter(o => (o.source ?? 'live') !== 'test')           // ← exclude test signals
     .filter(o => filter === "ALL" || o.status === filter)
     .filter(o => !search || o.signal.pair.toLowerCase().includes(search.toLowerCase()) || o.signal.type.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => {
@@ -509,6 +510,7 @@ const PerformancePage: React.FC = () => {
                       { label:"Total",         value: engineStats.total },
                       { label:"Wins",          value: engineStats.wins,           color:"#26a69a" },
                       { label:"Losses",        value: engineStats.losses,         color:"#ef5350" },
+                      { label:"Pending",       value: engineStats.pending ?? 0,   color:"#58a6ff" },
                       { label:"Win Rate",      value: `${engineStats.win_rate}%`, color: engineStats.win_rate >= 50 ? "#26a69a" : "#ff9800" },
                       { label:"Avg R:R Win",   value: `1:${engineStats.avg_rr_win}`,  color:"#26a69a" },
                       { label:"Profit Factor", value: engineStats.profit_factor,  color: engineStats.profit_factor >= 1 ? "#26a69a" : "#ef5350" },

@@ -115,7 +115,9 @@ def save_signal(sig: dict):
 def get_recent_signals(limit: int = 50) -> list:
     conn = get_conn()
     rows = conn.execute(
-        "SELECT * FROM signals ORDER BY timestamp DESC LIMIT ?", (limit,)
+        "SELECT * FROM signals "
+        "WHERE (source IS NULL OR source != 'test') "   # ← exclude test signals
+        "ORDER BY timestamp DESC LIMIT ?", (limit,)
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -147,11 +149,20 @@ def get_performance_stats() -> dict:
     conn = get_conn()
     rows = conn.execute(
         "SELECT * FROM signals WHERE status IN ('WIN','LOSS','EXPIRED') "
+        "AND (source IS NULL OR source != 'test') "
+        "ORDER BY timestamp DESC"
+    ).fetchall()
+
+    # Also fetch PENDING so the extension shows them in the performance tab
+    pending_rows = conn.execute(
+        "SELECT * FROM signals WHERE status = 'PENDING' "
+        "AND (source IS NULL OR source != 'test') "
         "ORDER BY timestamp DESC"
     ).fetchall()
     conn.close()
 
-    results = [dict(r) for r in rows]
+    results  = [dict(r) for r in rows]
+    pending_results = [dict(r) for r in pending_rows]
     wins    = [r for r in results if r['status'] == 'WIN']
     losses  = [r for r in results if r['status'] == 'LOSS']
     total   = len(results)
@@ -170,10 +181,13 @@ def get_performance_stats() -> dict:
         'wins':          len(wins),
         'losses':        len(losses),
         'expired':       len([r for r in results if r['status'] == 'EXPIRED']),
+        'pending':       len(pending_results),
         'win_rate':      win_rate,
         'avg_rr_win':    avg_rr_win,
         'avg_rr_loss':   avg_rr_loss,
         'profit_factor': profit_factor,
         'total_r':       round(total_r_won - total_r_lost, 2),
-        'recent':        results[:20],
+        # recent = resolved + pending, sorted by timestamp desc so PENDING shows at top
+        'recent': sorted(results[:20] + pending_results[:10],
+                         key=lambda x: x['timestamp'], reverse=True),
     }

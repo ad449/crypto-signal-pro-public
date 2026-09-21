@@ -33,6 +33,34 @@ import uvicorn
 from db import (init_db, save_signal, get_recent_signals,
                 get_pending_signals, update_signal_outcome, get_performance_stats)
 from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DISTANCE_R
+from trader import (execute_trade, test_connection, get_balance,
+                    get_open_positions, cancel_all_orders)
+from pydantic import BaseModel
+
+# ── Bot callback — called by engine when a signal fires ───────────────────────
+# bot.py registers itself here so it gets notified instantly (no polling delay)
+_bot_signal_callbacks: list = []
+
+def register_bot_callback(fn):
+    """Called by bot.py to subscribe to signal events."""
+    _bot_signal_callbacks.append(fn)
+
+def _notify_bot(sig: dict):
+    """Fire all registered bot callbacks (non-blocking)."""
+    for fn in _bot_signal_callbacks:
+        try:
+            fn(sig)
+        except Exception as e:
+            log.warning(f"Bot callback error: {e}")
+
+class TradeRequest(BaseModel):
+    signal: dict
+    config: dict
+
+class ConnectionTestRequest(BaseModel):
+    apiKey:    str
+    apiSecret: str
+    testnet:   bool = False
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -176,9 +204,14 @@ def health():
     }
 
 @app.get("/signals")
-def get_signals(limit: int = 50):
-    """Return recent signals in camelCase — polled by extension every 5s."""
+def get_signals(limit: int = 50, all: bool = False):
+    """Return signals polled by extension every 5s.
+    Default: PENDING only (active signals for the signal panel).
+    all=true: include resolved (used by performance sync).
+    """
     rows = get_recent_signals(limit)
+    if not all:
+        rows = [r for r in rows if r.get('status') == 'PENDING']
     return {"signals": [_to_camel(r) for r in rows]}
 
 @app.get("/signals/{signal_id}")
@@ -193,6 +226,33 @@ def get_signal(signal_id: str):
 @app.get("/performance")
 def get_performance():
     return get_performance_stats()
+
+# ── Trading endpoints (Binance Futures via python-binance) ─────────────────────
+
+@app.post("/trade")
+def trade(req: TradeRequest):
+    """Execute a full trade: entry + SL + TP + trailing stop."""
+    return execute_trade(req.signal, req.config)
+
+@app.post("/test-connection")
+def test_conn(req: ConnectionTestRequest):
+    """Validate API keys and return balance."""
+    return test_connection(req.apiKey, req.apiSecret, req.testnet)
+
+@app.get("/balance")
+def account_balance(apiKey: str, apiSecret: str, testnet: bool = False):
+    """Get available USDT futures balance."""
+    return get_balance(apiKey, apiSecret, testnet)
+
+@app.get("/positions")
+def open_positions(apiKey: str, apiSecret: str, testnet: bool = False):
+    """Get all open futures positions."""
+    return get_open_positions(apiKey, apiSecret, testnet)
+
+@app.delete("/orders/{symbol}")
+def cancel_orders(symbol: str, apiKey: str, apiSecret: str, testnet: bool = False):
+    """Cancel all open orders for a symbol."""
+    return cancel_all_orders(apiKey, apiSecret, symbol, testnet)
 
 @app.get("/status")
 def get_status():
@@ -340,8 +400,19 @@ async def run_analysis(pair: str, tf: str):
             if sig['candleTime'] - last_ct < 5 * tf_secs:
                 continue
 
+            # Cooldown: skip pair for 4h after a recent LOSS on same pair+TF
+            # Prevents re-entering a downtrending coin repeatedly
+            cooldown_key  = f"cooldown_{pair}_{tf}"
+            cooldown_until = last_signal.get(cooldown_key, 0)
+            if time.time() < cooldown_until:
+                log.debug(f"[SKIP] {pair} {tf} in cooldown for {round((cooldown_until - time.time())/60)}min")
+                continue
+
             last_signal[dup_key] = sig['candleTime']
             save_signal(sig)
+
+            # ── Notify bot (if running) ────────────────────────────────────
+            _notify_bot(sig)
 
             pats = ', '.join(sig['indicators'].get('patterns', [])[:2]) or '—'
             fvg  = ' +FVG' if sig['indicators'].get('fvg') else ''
@@ -508,6 +579,10 @@ async def check_outcomes():
                         status = 'LOSS'
                         rr = abs(rr) * -1
                         log.info(f"[OUTCOME] LOSS {row['pair']} {row['type']} R:{rr}")
+                        # Set 4-hour cooldown so we don't re-enter same downtrending pair
+                        cooldown_key = f"cooldown_{row['pair']}_{row['timeframe']}"
+                        last_signal[cooldown_key] = time.time() + 4 * 3600
+                        log.info(f"[COOLDOWN] {row['pair']} {row['timeframe']} locked for 4h after LOSS")
                     update_signal_outcome(row['id'], status, effective_sl, rr)
                     resolved = True; break
 

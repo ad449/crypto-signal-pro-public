@@ -1,0 +1,29 @@
+# Crypto Signal Pro — Python Engine Requirements
+# Install with: pip install -r requirements.txt
+
+# Web framework
+fastapi==0.110.0
+uvicorn[standard]==0.29.0
+
+# HTTP client (async)
+aiohttp==3.9.3
+
+# Technical analysis
+TA-Lib==0.4.28          # Requires system libta-lib: sudo apt install libta-lib-dev
+numpy==1.26.4
+
+# Database
+# sqlite3 is built into Python — no install needed
+
+# Binance API
+python-binance==1.0.19
+binance-futures-connector==3.3.4
+
+# Data validation
+pydantic==2.6.4
+
+# WebSocket
+websockets==12.0
+
+# Utilities
+requests==2.31.0

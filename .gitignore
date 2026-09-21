@@ -12,9 +12,8 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.Python
 
-# Database (contains live signal data — don't commit)
+# Database (live signal data — don't commit)
 python-engine/signals.db
 python-engine/*.db
 
@@ -33,3 +32,7 @@ secrets.*
 *.deb
 *.rpm
 *.exe
+
+# Bot config with real API keys — use bot_config.example.json instead
+# python-engine/bot_config.json  ← commented so it IS committed (keys are empty by default)
+apikey.txt
