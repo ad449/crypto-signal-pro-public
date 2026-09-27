@@ -28,6 +28,7 @@ import numpy as np
 import talib
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 import uvicorn
 
 from db import (init_db, save_signal, get_recent_signals,
@@ -111,7 +112,7 @@ PAIRS: List[str] = []
 
 # Best timeframes from 7-day backtest (4h=82% WR, 6h=80.5%, 15m=71%, 30m=66%)
 # Drop 1h (58.8%) and 1d (33%)
-TIMEFRAMES = ['15m', '30m', '4h', '6h']
+TIMEFRAMES = ['5m', '15m', '1h', '4h', '6h']  # 5m added for 15m confirmation gate
 
 # Minimum confidence — 60% is optimal (best EV from analysis)
 MIN_CONFIDENCE = 60
@@ -125,6 +126,7 @@ BINANCE_REST = 'https://api.binance.com/api/v3'
 
 # Candle store: {pair_tf: list of OHLCV dicts}
 candle_store: Dict[str, List[dict]] = {}
+_ip_cache: dict = {"ip": "", "ts": 0}  # cache public IP — refreshed every 5 min
 # Signal dedup: {pair_tf_type: last_candle_time}
 last_signal: Dict[str, int] = {}
 
@@ -181,13 +183,30 @@ def _to_camel(row: dict) -> dict:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
+@app.get("/dashboard", response_class=HTMLResponse)
+async def dashboard_page():
+    """Serve the RSI heatmap dashboard as a regular webpage."""
+    import os as _os
+    # Look for dashboard.html next to main.py or in dist/
+    search = [
+        _os.path.join(_os.path.dirname(__file__), "dashboard.html"),
+        _os.path.join(_os.path.dirname(__file__), "..", "dist", "dashboard.html"),
+        _os.path.join(_os.path.dirname(__file__), "..", "src", "dashboard.html"),
+    ]
+    for path in search:
+        if _os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                return HTMLResponse(content=f.read())
+    return HTMLResponse("<h2 style='font-family:sans-serif;color:#f85149'>dashboard.html not found</h2>", status_code=404)
+
 @app.get("/")
 def root():
     return {"status": "running", "version": "3.0.0", "engine": "rsi-confluence-fullscan",
             "strategy": "RSI Extreme + Patterns + FVG + EMA200 + Trailing Stop + 15-min Scanner",
             "active_pairs": len(PAIRS),
             "timeframes": TIMEFRAMES,
-            "min_confidence": MIN_CONFIDENCE}
+            "min_confidence": MIN_CONFIDENCE,
+            "dashboard": "http://127.0.0.1:8732/dashboard"}
 
 @app.get("/health")
 def health():
@@ -200,6 +219,9 @@ def health():
         "candle_keys":      len(candle_store),
         "trail_activate_r": TRAIL_ACTIVATE_R,
         "trail_distance_r": TRAIL_DISTANCE_R,
+        "market_trend":     "bullish" if _btc_trend_cache.get('bullish', True) else "bearish",
+        "active_mode":      "LONG"    if _btc_trend_cache.get('bullish', True) else "SHORT",
+        "btc_trend_reason": _btc_trend_cache.get('reason', ''),
         "timestamp":        int(time.time() * 1000),
     }
 
@@ -227,6 +249,85 @@ def get_signal(signal_id: str):
 def get_performance():
     return get_performance_stats()
 
+@app.get("/rsi-heatmap")
+async def rsi_heatmap():
+    """Return RSI values for all monitored pairs across timeframes for the dashboard."""
+    import talib as _ta
+    result = []
+    tf_priority = ['15m', '1h', '4h', '6h']
+
+    for pair in PAIRS:
+        entry = {"pair": pair, "rsi": {}}
+        for tf in tf_priority:
+            key = f"{pair}_{tf}"
+            candles = candle_store.get(key, [])
+            if len(candles) < 15:
+                continue
+            try:
+                closes = [c['close'] for c in candles[-200:]]
+                import numpy as _np
+                arr = _np.array(closes, dtype=_np.float64)
+                rsi_arr = _ta.RSI(arr, timeperiod=14)
+                rsi_val = float(rsi_arr[-1]) if not _np.isnan(rsi_arr[-1]) else None
+                if rsi_val is not None:
+                    entry["rsi"][tf] = round(rsi_val, 1)
+            except Exception:
+                pass
+
+        # Primary RSI = 15m, fallback to first available
+        primary = None
+        for tf in tf_priority:
+            if tf in entry["rsi"]:
+                primary = entry["rsi"][tf]
+                break
+        if primary is None:
+            continue
+
+        entry["rsi_primary"] = primary
+        entry["primary_tf"]  = next((tf for tf in tf_priority if tf in entry["rsi"]), "15m")
+
+        # Zone classification
+        if primary >= 75:   entry["zone"] = "OVERBOUGHT"
+        elif primary >= 62: entry["zone"] = "STRONG"
+        elif primary >= 45: entry["zone"] = "NEUTRAL"
+        elif primary >= 33: entry["zone"] = "WEAK"
+        else:               entry["zone"] = "OVERSOLD"
+
+        # Distance to oversold/overbought (how close to signal)
+        entry["dist_os"] = round(primary - 33, 1)   # <0 = already oversold
+        entry["dist_ob"] = round(75 - primary, 1)   # <0 = already overbought
+
+        # Estimate candles until signal (rough: 1 candle = 15m = 900s)
+        if primary > 33:
+            candles_needed = max(1, int((primary - 33) / 2))  # ~2 RSI per candle avg
+            entry["eta_candles"] = candles_needed
+            entry["eta_minutes"] = candles_needed * 15
+        else:
+            entry["eta_candles"] = 0
+            entry["eta_minutes"] = 0
+
+        result.append(entry)
+
+    # Sort: oversold first (LONG candidates), then overbought (SHORT candidates)
+    result.sort(key=lambda x: x["rsi_primary"])
+
+    # Also return nearest signal candidates
+    near_long  = [r for r in result if r["rsi_primary"] <= 40][:10]
+    near_short = [r for r in result if r["rsi_primary"] >= 68][:10]
+
+    # Next signal ETA
+    closest = min((r["eta_minutes"] for r in result if r["eta_minutes"] > 0), default=None)
+
+    return {
+        "pairs":       result,
+        "near_long":   near_long,
+        "near_short":  near_short,
+        "total_pairs": len(result),
+        "avg_rsi":     round(sum(r["rsi_primary"] for r in result) / max(len(result),1), 1),
+        "next_signal_eta_minutes": closest,
+        "timestamp":   int(__import__('time').time() * 1000),
+    }
+
 # ── Trading endpoints (Binance Futures via python-binance) ─────────────────────
 
 @app.post("/trade")
@@ -253,6 +354,130 @@ def open_positions(apiKey: str, apiSecret: str, testnet: bool = False):
 def cancel_orders(symbol: str, apiKey: str, apiSecret: str, testnet: bool = False):
     """Cancel all open orders for a symbol."""
     return cancel_all_orders(apiKey, apiSecret, symbol, testnet)
+
+@app.get("/live-account")
+async def live_account(apiKey: str = "", apiSecret: str = ""):
+    """Live account status — fully async, non-blocking."""
+    import json as _json, os as _os, re as _re, concurrent.futures as _cf
+    try:
+        # ── Keys ──────────────────────────────────────────────────────────────
+        cfg_path = _os.path.join(_os.path.dirname(__file__), "bot_config.json")
+        cfg = {}
+        if _os.path.exists(cfg_path):
+            with open(cfg_path) as f: cfg = _json.load(f)
+        bcfg   = cfg.get("binance", cfg)
+        key    = apiKey    or bcfg.get("api_key",    cfg.get("api_key",    ""))
+        secret = apiSecret or bcfg.get("api_secret", cfg.get("api_secret", ""))
+
+        # ── Public IP (cached 5 min, async) ───────────────────────────────────
+        global _ip_cache
+        _now = time.time()
+        if _now - _ip_cache.get("ts", 0) > 300 or not _ip_cache.get("ip"):
+            try:
+                async with aiohttp.ClientSession() as _s:
+                    async with _s.get("https://api.ipify.org",
+                                      timeout=aiohttp.ClientTimeout(total=3)) as _r:
+                        _ip_cache = {"ip": (await _r.text()).strip(), "ts": _now}
+            except Exception:
+                _ip_cache = {"ip": "unavailable", "ts": _now}
+        current_ip = _ip_cache.get("ip", "")
+
+        # ── Binance (run blocking calls in thread) ────────────────────────────
+        balance = {}; positions = []; conn_error = ""
+        if key and secret:
+            loop = asyncio.get_event_loop()
+            try:
+                with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+                    b_f = loop.run_in_executor(ex, get_balance, key, secret, False)
+                    p_f = loop.run_in_executor(ex, get_open_positions, key, secret, False)
+                    b_r, p_r = await asyncio.gather(b_f, p_f, return_exceptions=True)
+                if isinstance(b_r, Exception): conn_error = str(b_r)
+                else: balance = b_r or {}
+                if not isinstance(p_r, Exception):
+                    positions = p_r if isinstance(p_r, list) else p_r.get("positions", [])
+            except Exception as ex: conn_error = str(ex)
+        else:
+            conn_error = "No API keys configured"
+
+        # ── Guard status ───────────────────────────────────────────────────────
+        guard_running = False
+        try:
+            import subprocess as _sp
+            rr = _sp.run(["systemctl","is-active","crypto-signal-guard"],
+                         capture_output=True, text=True, timeout=2)
+            guard_running = rr.stdout.strip() == "active"
+        except Exception: pass
+
+        # ── Parse guard log ────────────────────────────────────────────────────
+        recent_trades = []; wins = 0; losses = 0; total_pnl = 0.0
+        log_path = _os.path.join(_os.path.dirname(__file__), "guard_trades.log")
+        if _os.path.exists(log_path):
+            try:
+                with open(log_path) as f: lines = f.readlines()[-40:]
+                for line in lines:
+                    line = line.strip()
+                    if not line: continue
+                    try:
+                        sm = _re.search(r'\b([A-Z]{2,10}USDT)\b', line)
+                        rm = _re.search(r'\b(WIN|LOSS)\b', line)
+                        em = _re.search(r'entry[=:]\s*([\d.]+)', line, _re.I)
+                        xm = _re.search(r'exit[=:]\s*([\d.]+)', line, _re.I)
+                        pm = _re.search(r'pnl[=:]\s*([+-]?[\d.]+)', line, _re.I)
+                        if sm and rm:
+                            res = rm.group(1); pv = float(pm.group(1)) if pm else 0.0
+                            if res == "WIN": wins += 1
+                            else: losses += 1
+                            total_pnl += pv
+                            recent_trades.append({"symbol": sm.group(1), "result": res,
+                                "entry": float(em.group(1)) if em else 0.0,
+                                "exit":  float(xm.group(1)) if xm else 0.0,
+                                "pnl":   pv, "time": line[:19]})
+                    except Exception: continue
+            except Exception: pass
+
+        # ── Map positions ──────────────────────────────────────────────────────
+        mapped = []
+        for p in (positions if isinstance(positions, list) else []):
+            try:
+                mapped.append({
+                    "symbol":      p.get("symbol",""),
+                    "side":        "LONG" if float(p.get("positionAmt", p.get("qty",0))) > 0 else "SHORT",
+                    "qty":         abs(float(p.get("positionAmt", p.get("qty",0)))),
+                    "entry":       float(p.get("entryPrice",    p.get("entry",0))),
+                    "mark":        float(p.get("markPrice",     p.get("mark",0))),
+                    "pnl":         float(p.get("unrealizedPnl", p.get("pnl",0))),
+                    "leverage":    int(float(p.get("leverage",1))),
+                    "marginType":  p.get("marginType","ISOLATED"),
+                    "sl":          float(p.get("sl",0)),
+                    "tp":          float(p.get("tp",0)),
+                    "trailAct":    float(p.get("trailAct",0)),
+                    "guardActive": p.get("guardActive",False),
+                })
+            except Exception: continue
+
+        total = wins + losses
+        wr    = round(wins/total*100, 1) if total > 0 else 0.0
+        bal   = float(balance.get("availableBalance", balance.get("balance", balance.get("available",0)))) if isinstance(balance,dict) else 0.0
+
+        return {
+            "guard_running":   guard_running,
+            "connected":       bool(key and secret and not conn_error),
+            "current_ip":      current_ip,
+            "conn_error":      conn_error,
+            "balance":         bal,
+            "open_positions":  mapped,
+            "trade_history":   list(reversed(recent_trades))[:10],
+            "stats":           {"wins":wins,"losses":losses,"total_pnl":round(total_pnl,4),"win_rate":wr},
+            "engine_status":   "ok",
+            "pairs_monitored": len(PAIRS),
+            "bootstrapping":   not bootstrap_state["done"],
+        }
+    except Exception as e:
+        return {"error":str(e),"engine_status":"ok","guard_running":False,
+                "connected":False,"current_ip":"","conn_error":str(e),
+                "balance":0,"open_positions":[],"trade_history":[],
+                "stats":{"wins":0,"losses":0,"total_pnl":0.0,"win_rate":0},
+                "bootstrapping":not bootstrap_state["done"]}
 
 @app.get("/status")
 def get_status():
@@ -349,7 +574,7 @@ async def _fetch_raw(session: aiohttp.ClientSession,
 
 async def bootstrap_data():
     """Load historical candles for all PAIRS × TIMEFRAMES with correct per-TF limits."""
-    TF_LIMITS = {'15m': 900, '30m': 560, '4h': 262, '6h': 248, '1h': 400, '2h': 304, '12h': 234}
+    TF_LIMITS = {'5m': 576, '15m': 900, '1h': 400, '30m': 560, '4h': 262, '6h': 248, '2h': 304, '12h': 234}
     log.info(f"Bootstrapping {len(PAIRS)} pairs × {len(TIMEFRAMES)} TFs…")
     async with aiohttp.ClientSession() as session:
         tasks = [(p, tf) for p in PAIRS for tf in TIMEFRAMES]
@@ -380,13 +605,110 @@ def update_candle(pair: str, tf: str, candle: dict) -> bool:
 
 # ── Signal Analysis ───────────────────────────────────────────────────────────
 
+# ── BTC Market Trend Filter ───────────────────────────────────────────────────
+# Check BTC daily trend every 4 hours.
+# If BTC is below daily EMA20 → market is in downtrend → block ALL signals.
+_btc_trend_cache   = {'bullish': True, 'checked_at': 0, 'btc_price': 0,
+                       'ema20': 0, 'ema50': 0, 'reason': 'Not checked yet'}
+_BTC_TREND_TTL     = 4 * 3600   # re-check every 4 hours
+_BTC_MARGIN        = 0.01        # price must be 1% above EMA20 (not just barely above)
+
+async def update_btc_trend():
+    """Fetch BTC daily candles and check trend. Cache result for 4h."""
+    global _btc_trend_cache
+    now = time.time()
+    if now - _btc_trend_cache['checked_at'] < _BTC_TREND_TTL:
+        return  # still cached
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            # Daily candles for long-term trend
+            url_d = 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60'
+            # 4h candles for medium-term trend
+            url_4h= 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=60'
+            async with session.get(url_d,  timeout=aiohttp.ClientTimeout(total=8)) as r1:
+                d_data  = await r1.json() if r1.status==200 else []
+            async with session.get(url_4h, timeout=aiohttp.ClientTimeout(total=8)) as r2:
+                h4_data = await r2.json() if r2.status==200 else []
+
+        if not d_data or not h4_data:
+            return
+
+        closes_d  = np.array([float(c[4]) for c in d_data],  dtype=np.float64)
+        closes_4h = np.array([float(c[4]) for c in h4_data], dtype=np.float64)
+
+        ema20_d   = talib.EMA(closes_d,  20)[-1]
+        ema50_d   = talib.EMA(closes_d,  50)[-1]
+        ema20_4h  = talib.EMA(closes_4h, 20)[-1]
+        ema50_4h  = talib.EMA(closes_4h, 50)[-1]
+        btc_price = float(closes_d[-1])
+
+        # Require price > EMA20 daily by 1% margin (not just barely above)
+        above_daily_ema20 = btc_price > ema20_d * (1 + _BTC_MARGIN)
+        above_daily_ema50 = btc_price > ema50_d
+        above_4h_ema20    = btc_price > ema20_4h * (1 + _BTC_MARGIN)
+
+        # Bullish: must be above ALL three
+        bullish = above_daily_ema20 and above_daily_ema50 and above_4h_ema20
+
+        reason = (
+            f"BTC ${btc_price:,.0f} | "
+            f"Daily EMA20=${ema20_d:,.0f} {'✅' if above_daily_ema20 else '❌'} | "
+            f"Daily EMA50=${ema50_d:,.0f} {'✅' if above_daily_ema50 else '❌'} | "
+            f"4H EMA20=${ema20_4h:,.0f} {'✅' if above_4h_ema20 else '❌'}"
+        )
+
+        prev = _btc_trend_cache['bullish']
+        _btc_trend_cache = {
+            'bullish':    bullish,
+            'checked_at': now,
+            'btc_price':  btc_price,
+            'ema20':      ema20_d,
+            'ema50':      ema50_d,
+            'reason':     reason,
+        }
+
+        if bullish != prev:
+            status = '🟢 BULLISH — signals ENABLED' if bullish else '🔴 BEARISH — signals BLOCKED'
+            log.info(f"[BTC TREND] Changed: {status}")
+            log.info(f"[BTC TREND] {reason}")
+        else:
+            log.debug(f"[BTC TREND] {'🟢 BULLISH' if bullish else '🔴 BEARISH'} | {reason}")
+
+    except Exception as e:
+        log.warning(f"BTC trend check failed: {e}")
+
+
 async def run_analysis(pair: str, tf: str):
     """Run RSI confluence strategy on the latest candles for a pair/TF."""
     candles = candle_store.get(f"{pair}_{tf}", [])
     if len(candles) < 220:
         return
     try:
-        signals = compute_signals(candles, pair, tf)
+        # ── Auto-switch: LONG in bull market, SHORT in bear market ────────────
+        await update_btc_trend()
+        is_bullish = _btc_trend_cache['bullish']
+
+        # ── BTC momentum check — don't LONG when BTC actively dropping ────────
+        # Even in LONG mode, if BTC dropped >1.5% in the last 4H candle, skip LONGs.
+        # This prevents catching falling knives during BTC corrections.
+        if is_bullish:
+            btc_candles = candle_store.get('BTCUSDT_4h', [])
+            if len(btc_candles) >= 2:
+                btc_last  = btc_candles[-1]['close']
+                btc_prev  = btc_candles[-2]['close']
+                btc_chg   = (btc_last - btc_prev) / btc_prev
+                if btc_chg < -0.015:   # BTC fell >1.5% in last 4H bar
+                    return  # skip this pair's signals — BTC actively dropping
+
+        # mode='long' when BTC trend is bullish → fire LONG signals only
+        # mode='short' when BTC trend is bearish → fire SHORT signals only
+        mode = 'long' if is_bullish else 'short'
+
+        # Get 5m candles for LONG confirmation (15m TF only)
+        candles_5m = candle_store.get(f'{pair}_5m', []) if (tf == '15m' and mode == 'long') else None
+
+        signals = compute_signals(candles, pair, tf, candles_5m=candles_5m, mode=mode)
         for sig in signals:
             if sig['confidence'] < MIN_CONFIDENCE:
                 continue
@@ -398,6 +720,17 @@ async def run_analysis(pair: str, tf: str):
                         '1h':3600,'2h':7200,'4h':14400,'6h':21600,
                         '12h':43200,'1d':86400}.get(tf, 3600)
             if sig['candleTime'] - last_ct < 5 * tf_secs:
+                continue
+
+            # ── Mutual exclusion: if opposite direction fired today, skip ──
+            # Prevents LONG+SHORT on same pair same day (contradictory signals)
+            opposite = 'SHORT' if sig['type'] == 'LONG' else 'LONG'
+            opp_key  = f"{pair}_{tf}_{opposite}"
+            opp_ct   = last_signal.get(opp_key, 0)
+            if sig['candleTime'] - opp_ct < 24 * 3600:  # within 24h
+                # Keep only the higher-confidence one
+                # Since signals are processed in order, the first one wins
+                # If opposite already fired, skip this one
                 continue
 
             # Cooldown: skip pair for 4h after a recent LOSS on same pair+TF
@@ -761,14 +1094,21 @@ async def _background_startup():
     """EMA200 screen + bootstrap + websocket — all in background after server is live."""
     global PAIRS
 
-    async with aiohttp.ClientSession() as session:
-        PAIRS = await screen_pairs_by_ema200(session)
+    try:
+        async with aiohttp.ClientSession() as session:
+            PAIRS = await asyncio.wait_for(screen_pairs_by_ema200(session), timeout=60)
+    except (asyncio.TimeoutError, Exception) as e:
+        log.warning(f"EMA200 screen failed/timed out ({e}) — using profitable list as fallback")
+        PAIRS = PROFITABLE_PAIRS[:]
 
     if not PAIRS:
         log.warning("No pairs passed EMA200 — using profitable list as fallback")
         PAIRS = PROFITABLE_PAIRS[:]
 
-    await bootstrap_data()
+    try:
+        await asyncio.wait_for(bootstrap_data(), timeout=120)
+    except asyncio.TimeoutError:
+        log.warning("Bootstrap timed out — marking done with partial data")
 
     bootstrap_state["done"]    = True
     bootstrap_state["streams"] = len(candle_store)

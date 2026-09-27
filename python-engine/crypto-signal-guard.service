@@ -1,0 +1,32 @@
+[Unit]
+Description=Crypto Signal Guard — Auto SL/TP/Trailing Stop for Manual Trades
+After=network-online.target media-adveeha-ad2.mount crypto-signal-engine.service
+Wants=network-online.target
+Requires=media-adveeha-ad2.mount
+
+[Service]
+Type=simple
+User=adveeha
+Group=adveeha
+WorkingDirectory=/media/adveeha/ad2/extention/python-engine
+
+# Wait for engine to be ready
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 20); do curl -sf http://localhost:8732/health > /dev/null 2>&1 && exit 0; sleep 5; done; exit 0'
+
+ExecStart=/usr/bin/python3 /media/adveeha/ad2/extention/python-engine/guard.py
+
+Restart=always
+RestartSec=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=crypto-signal-guard
+
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/media/adveeha/ad2/extention/python-engine
+
+MemoryMax=128M
+CPUQuota=20%
+
+[Install]
+WantedBy=multi-user.target

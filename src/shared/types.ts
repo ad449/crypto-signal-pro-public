@@ -19,7 +19,7 @@ export const TIMEFRAME_LABELS: Record<Timeframe, string> = {
 };
 
 export const TF_TO_TV: Record<Timeframe, string> = {
-  '1m':'1','5m':'5','15m':'15','30m':'30','1h':'60','4h':'240','1d':'1D',
+  '1m':'1','5m':'5','15m':'15','30m':'30','1h':'60','4h':'240','6h':'360','1d':'1D',
 };
 
 // ─── 30 Pairs (extended to accept any Binance USDT pair from Python engine) ──
@@ -306,7 +306,10 @@ export type BackgroundRequest =
   | TradeRequest
   | GetBinanceBalanceRequest
   | GetOpenPositionsRequest
-  | { type: 'GET_ENGINE_STATUS' };
+  | { type: 'GET_ENGINE_STATUS' }
+  | { type: 'TV_CONTENT_READY' }
+  | { type: 'OPEN_PERFORMANCE' }
+  | { type: 'TEST_BINANCE_CONNECTION'; apiKey: string; apiSecret: string; testnet?: boolean };
 
 // ─── User Settings ────────────────────────────────────────────────────────────
 

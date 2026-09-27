@@ -4,6 +4,8 @@ import {
   createChart,
   CrosshairMode,
   LineStyle,
+} from 'lightweight-charts';
+import type {
   IChartApi,
   ISeriesApi,
   CandlestickData,
@@ -100,8 +102,8 @@ const ChartView: React.FC<Props> = ({ signal, onBack }) => {
         }));
         candleSeries.setData(candleData);
 
-        // ── EMA20 ─────────────────────────────────────────────────────────────
-        if (indicators.ema20.length) {
+        // ── EMA21 ─────────────────────────────────────────────────────────────
+        if (indicators.ema21.length) {
           const ema20Series = chart.addLineSeries({
             color: CHART_COLORS.ema20,
             lineWidth: 1,
@@ -110,7 +112,7 @@ const ChartView: React.FC<Props> = ({ signal, onBack }) => {
             crosshairMarkerVisible: false,
           });
           const ema20Data: LineData[] = candles
-            .map((c, i) => ({ time: c.time as Time, value: indicators.ema20[i] }))
+            .map((c, i) => ({ time: c.time as Time, value: indicators.ema21[i] }))
             .filter((d) => !isNaN(d.value));
           ema20Series.setData(ema20Data);
         }

@@ -61,7 +61,7 @@ from typing import List, Dict, Optional, Tuple
 MIN_RR           = 2.3   # raised: filter out marginal R:R setups
 MAX_RR           = 4.0   # NEW: cap R:R — R:R > 4 means TP is unreachable in practice
 MIN_SL_PCT       = 0.003 # NEW: SL must be ≥ 0.3% from entry — avoid noise wicks
-MAX_SL_PCT       = 0.030 # NEW: SL can't be > 3% from entry — avoid oversized positions
+MAX_SL_PCT       = 0.015 # SL can't be > 1.5% from entry — filters noisy wide-stop signals
 
 # ── Trailing Stop Parameters ───────────────────────────────────────────────────
 # These are embedded in every signal so the extension UI can display them
@@ -73,8 +73,8 @@ MAX_SL_PCT       = 0.030 # NEW: SL can't be > 3% from entry — avoid oversized 
 # Example: entry=100, SL=98 (dist=2), TRAIL_ACTIVATE_R=0.8 → activates at 101.6
 #          TRAIL_DISTANCE_R=0.5 → trail gap = 1.0.  If price peaks at 104:
 #          trailing SL = 104 - 1.0 = 103.0  →  +2.5R locked, not -1R
-TRAIL_ACTIVATE_R  = 0.8    # activate after +0.8R — wait for real momentum before trailing
-TRAIL_DISTANCE_R  = 0.5    # trail 0.5R below peak — wider gap lets winners run
+TRAIL_ACTIVATE_R  = 1.2    # activate after +1.2R — let winners run before locking in
+TRAIL_DISTANCE_R  = 0.4    # trail 0.4R below peak — tighter lock-in
 
 # RSI thresholds
 RSI_EXTREME_OS   = 25   # Deeply oversold  → GOLDEN zone (tightened from 28)
@@ -150,6 +150,48 @@ def _sampled_ema(closes: np.ndarray, step: int, period: int) -> np.ndarray:
         if not np.isnan(result[i]): last = result[i]
         elif not np.isnan(last):    result[i] = last
     return result
+
+
+def _supertrend(highs: np.ndarray, lows: np.ndarray, closes: np.ndarray,
+                period: int = 10, multiplier: float = 3.0):
+    """
+    SuperTrend indicator — returns (st_line, direction).
+    direction: 1 = uptrend (price above ST), -1 = downtrend (price below ST).
+    Used as the primary trend gate for LONG signals:
+      only fire LONG when SuperTrend direction = 1 (uptrend confirmed).
+    """
+    atr     = talib.ATR(highs, lows, closes, timeperiod=period)
+    hl2     = (highs + lows) / 2.0
+    st      = np.zeros(len(closes), dtype=np.float64)
+    direct  = np.zeros(len(closes), dtype=np.int8)
+    f_upper = np.full(len(closes), np.nan)
+    f_lower = np.full(len(closes), np.nan)
+
+    for i in range(1, len(closes)):
+        if np.isnan(atr[i]):
+            direct[i] = direct[i-1]; st[i] = st[i-1]; continue
+
+        bu = hl2[i] + multiplier * atr[i]
+        bl = hl2[i] - multiplier * atr[i]
+
+        # Final upper band
+        f_upper[i] = bu if (np.isnan(f_upper[i-1]) or bu < f_upper[i-1]
+                            or closes[i-1] > f_upper[i-1]) else f_upper[i-1]
+        # Final lower band
+        f_lower[i] = bl if (np.isnan(f_lower[i-1]) or bl > f_lower[i-1]
+                            or closes[i-1] < f_lower[i-1]) else f_lower[i-1]
+
+        if direct[i-1] == -1 and closes[i] > f_upper[i]:
+            direct[i] = 1
+        elif direct[i-1] == 1 and closes[i] < f_lower[i]:
+            direct[i] = -1
+        else:
+            direct[i] = direct[i-1] if direct[i-1] != 0 else (
+                1 if closes[i] > f_upper[i] else -1)
+
+        st[i] = f_lower[i] if direct[i] == 1 else f_upper[i]
+
+    return st, direct
 
 
 def _detect_sr(highs: np.ndarray, lows: np.ndarray,
@@ -383,12 +425,93 @@ def _is_tweezer(highs: np.ndarray, lows: np.ndarray,
         return abs(highs[idx] - highs[idx - 1]) <= tol
 
 
+# ── Bullish Flag Detection ─────────────────────────────────────────────────────
+
+def _is_bull_flag(highs: np.ndarray, lows: np.ndarray, closes: np.ndarray,
+                  idx: int, atr: float,
+                  pole_bars: int = 10, flag_bars: int = 15,
+                  min_pole_pct: float = 0.03) -> dict | None:
+    """
+    Detect a Bullish Flag pattern at idx.
+
+    Structure:
+      1. Flagpole  — strong rally of min_pole_pct% in last pole_bars candles
+      2. Flag      — tight consolidation (max 50% retracement of pole, low ATR)
+      3. Breakout  — current close breaks above flag's upper boundary
+
+    Returns dict with details or None if not found.
+    """
+    if idx < pole_bars + flag_bars:
+        return None
+
+    # ── 1. Find flagpole ───────────────────────────────────────────────────────
+    # Look back pole_bars candles for a strong impulsive move upward
+    pole_start = idx - pole_bars - flag_bars
+    pole_end   = idx - flag_bars
+    if pole_start < 0:
+        return None
+
+    pole_low  = float(np.min(lows [pole_start:pole_end + 1]))
+    pole_high = float(np.max(highs[pole_start:pole_end + 1]))
+    pole_pct  = (pole_high - pole_low) / pole_low if pole_low > 0 else 0
+
+    if pole_pct < min_pole_pct:   # pole must be at least 3% move
+        return None
+
+    # Pole must be mostly upward (close at pole_end > open at pole_start)
+    if closes[pole_end] < closes[pole_start] * 1.01:
+        return None
+
+    # ── 2. Analyse flag (consolidation) ───────────────────────────────────────
+    flag_start = pole_end
+    flag_end   = idx
+    flag_highs = highs[flag_start:flag_end + 1]
+    flag_lows  = lows [flag_start:flag_end + 1]
+    flag_closes= closes[flag_start:flag_end + 1]
+
+    flag_high  = float(np.max(flag_highs))
+    flag_low   = float(np.min(flag_lows))
+    flag_range = flag_high - flag_low
+
+    # Flag must be tight — range < 50% of pole height
+    if flag_range > (pole_high - pole_low) * 0.5:
+        return None
+
+    # Flag should drift slightly down or sideways (not a new rally)
+    flag_slope = (float(flag_closes[-1]) - float(flag_closes[0])) / max(float(flag_closes[0]), 1)
+    if flag_slope > 0.02:   # flag drifting up too much — not a flag, it's a breakout already
+        return None
+
+    # ── 3. Breakout confirmation ───────────────────────────────────────────────
+    # Current close breaks above flag's upper boundary
+    breakout = closes[idx] > flag_high * 0.998   # within 0.2% of flag high = near breakout
+
+    if not breakout:
+        return None
+
+    # Measure retracement of flag vs pole
+    retracement = (pole_high - flag_low) / (pole_high - pole_low) * 100 if (pole_high - pole_low) > 0 else 0
+
+    return {
+        'pole_pct':     round(pole_pct * 100, 1),
+        'flag_bars':    flag_end - flag_start,
+        'retracement':  round(retracement, 0),
+        'flag_high':    flag_high,
+        'flag_low':     flag_low,
+        'pole_high':    pole_high,
+    }
+
+
 # ── Main Signal Generator ──────────────────────────────────────────────────────
 
-def compute_signals(candles: list, pair: str, timeframe: str) -> list:
+def compute_signals(candles: list, pair: str, timeframe: str,
+                    candles_5m: list = None,
+                    mode: str = 'auto') -> list:
     """
     RSI Extreme + Reversal Pattern + FVG confluence strategy.
-    Drop-in replacement for strategy.py.
+    mode: 'long'  → LONG signals only  (BTC SuperTrend UP)
+          'short' → SHORT signals only (BTC SuperTrend DOWN)
+          'auto'  → determined by per-pair SuperTrend direction
     """
     if pair in EXCLUDED: return []
     if len(candles) < 220: return []
@@ -420,6 +543,26 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
     rsi_4h  = _sampled_rsi(closes, tf_steps['4h'])
     rsi_1d  = _sampled_rsi(closes, tf_steps['1d'])
     ema200_4h = _sampled_ema(closes, tf_steps['4h'], 200)
+
+    # ── SuperTrend (LONG gate) using SAMPLED 4H candles ────────────────────
+    # SuperTrend on the entry TF but sampled to 4H resolution = stable trend.
+    # Avoids whipsaws from 15m ST flipping 10x in 5 days.
+    # direction=1 (4H uptrend) = LONG allowed
+    # direction=-1 (4H downtrend) = LONG blocked
+    step_4h  = tf_steps['4h']
+    # Build 4H-sampled OHLCV arrays
+    h_4h     = np.array([highs [j] for j in range(0, len(highs),  step_4h)], dtype=np.float64)
+    l_4h     = np.array([lows  [j] for j in range(0, len(lows),   step_4h)], dtype=np.float64)
+    c_4h     = np.array([closes[j] for j in range(0, len(closes), step_4h)], dtype=np.float64)
+    st_4h, st_dir_4h = _supertrend(h_4h, l_4h, c_4h, period=10, multiplier=3.0)
+    # Map back to full-length array (forward-fill)
+    st_dir   = np.zeros(len(closes), dtype=np.int8)
+    last_d   = 0
+    si       = 0
+    for idx_c in range(len(closes)):
+        if si < len(st_dir_4h) and idx_c == si * step_4h:
+            last_d = int(st_dir_4h[si]); si += 1
+        st_dir[idx_c] = last_d
 
     # ── TA-Lib candle patterns ─────────────────────────────────────────────────
     pat_hammer    = talib.CDLHAMMER(opens, highs, lows, closes)
@@ -482,7 +625,17 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
 
     signals = []
 
-    for is_sell in [False]:   # LONG-ONLY — shorts disabled (market is bullish)
+    for is_sell in [False, True]:   # both directions — mode filter above controls which fires
+        # ── Mode-based direction filter ──────────────────────────────────────
+        # 'long'  → only fire LONGs
+        # 'short' → only fire SHORTs
+        # 'auto'  → use SuperTrend direction per pair
+        if mode == 'long'  and is_sell:  continue
+        if mode == 'short' and not is_sell: continue
+        if mode == 'auto':
+            # Use 4H SuperTrend: UP→LONG only, DOWN→SHORT only
+            if is_sell and st_dir[i] == 1:  continue   # ST uptrend  → no short
+            if not is_sell and st_dir[i] == -1: continue  # ST downtrend → no long
 
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         # STEP 1: RSI EXTREME ZONE CHECK
@@ -518,42 +671,53 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
             if pair in STRICT_RSI_PAIRS and min_rsi > RSI_STRONG_OS:
                 continue  # DOGE/LINK etc. must reach SILVER zone RSI, not just NORMAL
 
-            # ━━ EMA200 TREND FILTER — HARD GATE ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            # Only take LONG signals when price is ABOVE EMA200.
-            # This is the single most important filter to avoid catching
-            # falling knives in downtrending coins.
-            #
-            # Two-level check:
-            #   Level 1 (entry TF EMA200): price must be above it
-            #   Level 2 (4H EMA200):       simulated higher-TF must also agree
-            #
-            # Slack allowed: price can be up to 2% below EMA200 if the 4H
-            # EMA200 is still sloping upward (deep dip in uptrend is valid).
-            if not np.isnan(e200) and e200 > 0:
-                ema200_4h_val = ema200_4h[i] if not np.isnan(ema200_4h[i]) else e200
+            # ━━ SUPERTREND TREND FILTER — PRIMARY GATE ━━━━━━━━━━━━━━━━━━━━━
+            # SuperTrend(10,3) must be in UPTREND (direction=1) to allow LONG.
+            if st_dir[i] != 1:
+                continue   # SuperTrend DOWNTREND — skip LONG
 
-                # Hard reject: price more than 2% below EMA200
-                if close < e200 * 0.98:
-                    continue
-
-                # If price is 0-2% below EMA200, require 4H EMA200 slope upward
-                if close < e200:
-                    # Check EMA200 slope: compare current vs 10 bars ago
-                    lookback = min(10, i)
-                    e200_prev = ema200[i - lookback]
-                    if not np.isnan(e200_prev) and e200 <= e200_prev:
-                        continue  # EMA200 flat or declining — skip
-
-                # 4H EMA200 must also be below price (no longs under 4H EMA200)
-                if not np.isnan(ema200_4h_val) and close < ema200_4h_val * 0.97:
-                    continue
+            # ━━ 5M CONFIRMATION (15m only, RSI 33-45 zone) ━━━━━━━━━━━━━━━━
+            # Apply 5m EMA9/25 cross filter only for SHALLOW oversold (33-45).
+            # For DEEP oversold (RSI < 33): skip filter — pair is very oversold,
+            # price reversal is high probability even without 5m confirmation.
+            # For 33-45 zone: require 5m EMA9 above EMA25 + any bullish 5m candle.
+            if timeframe == '15m' and candles_5m and len(candles_5m) >= 30:
+                if 33 < cur_rsi <= 45:   # shallow oversold — apply 5m filter
+                    c5_closes = np.array([c['close'] for c in candles_5m], dtype=np.float64)
+                    c5_highs  = np.array([c['high']  for c in candles_5m], dtype=np.float64)
+                    c5_lows   = np.array([c['low']   for c in candles_5m], dtype=np.float64)
+                    c5_opens  = np.array([c['open']  for c in candles_5m], dtype=np.float64)
+                    ema9_5m   = talib.EMA(c5_closes, timeperiod=9)
+                    ema25_5m  = talib.EMA(c5_closes, timeperiod=25)
+                    j = len(candles_5m) - 1
+                    if not (np.isnan(ema9_5m[j]) or np.isnan(ema25_5m[j])):
+                        ema9_above = ema9_5m[j] > ema25_5m[j]
+                        pat_eng5 = talib.CDLENGULFING(c5_opens, c5_highs, c5_lows, c5_closes)
+                        pat_ham5 = talib.CDLHAMMER(c5_opens, c5_highs, c5_lows, c5_closes)
+                        # Either EMA cross OR strong bullish candle is enough
+                        bullish_5m = (pat_eng5[j] > 0 or pat_ham5[j] != 0 or
+                                      c5_closes[j] > c5_opens[j] * 1.003)
+                        if not (ema9_above or bullish_5m):
+                            continue  # neither EMA cross nor bullish — skip
+                # RSI < 33 (deep oversold): allow without 5m confirmation
 
         else:
-            # SHORT: find overbought in recent bars
+            # ━━ SHORT STRATEGY — fires only when mode='short' or mode='auto' + ST DOWN ━
+            # Same quality filters as LONG but for overbought conditions.
+            # Requires: RSI overbought + bearish pattern + SuperTrend DOWN confirmed
+
+            # RSI must be overbought in recent bars
             rsi_extreme_recent = any(
-                not np.isnan(rsi[i - j]) and rsi[i - j] >= RSI_OB
+                not np.isnan(rsi[i - j]) and rsi[i - j] >= RSI_STRONG_OB   # >= 70
                 for j in range(0, min(RSI_LOOKBACK + 1, i + 1))
             )
+            # Sustained overbought: 3+ bars above 65 (catches GMEBUSDT-style moves)
+            if not rsi_extreme_recent and i >= 3:
+                sustained = sum(1 for j in range(1, min(6, i+1))
+                                if not np.isnan(rsi[i-j]) and rsi[i-j] >= 65)
+                if sustained >= 3:
+                    rsi_extreme_recent = True
+
             if not rsi_extreme_recent:
                 continue
 
@@ -563,7 +727,32 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
 
             if max_rsi >= RSI_EXTREME_OB:   rsi_tier = 'GOLDEN'
             elif max_rsi >= RSI_STRONG_OB:  rsi_tier = 'SILVER'
+            elif max_rsi >= 65:             rsi_tier = 'SILVER'  # sustained OB
             else:                           rsi_tier = 'NORMAL'
+
+            if rsi_tier == 'NORMAL':
+                continue   # no NORMAL-tier shorts — historically poor WR
+
+            # RSI must be declining (reversal confirmed, not still rising)
+            if i >= 2 and not np.isnan(rsi[i-1]) and not np.isnan(rsi[i-2]):
+                rsi_rising     = rsi[i] > rsi[i-1]
+                peaked_recently= (rsi[i-1] > rsi[i-2]) and (rsi[i] < rsi[i-1])
+                if rsi_rising and not peaked_recently:
+                    continue
+
+            # SuperTrend must be DOWNTREND for SHORT (hard gate)
+            if st_dir[i] != -1:
+                continue   # ST uptrend — no short
+
+            # Price drop confirmation: dropped >1% from 4-bar high
+            if i >= 4:
+                high_4 = max(highs[i-4:i])
+                if (high_4 - close) / high_4 < 0.010:
+                    continue
+
+            # No shorting extreme parabolic (>8% above EMA200)
+            if not np.isnan(e200) and e200 > 0 and close > e200 * 1.08:
+                continue
 
             htf_os = (not np.isnan(r_4h) and r_4h >= RSI_OB - 5) or \
                      (not np.isnan(r_1d) and r_1d >= RSI_OB - 8)
@@ -619,6 +808,14 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
             if db:
                 patterns_found.append(f"⛰️  Double Bottom ({db['depth_pct']}% depth)")
                 pattern_score += 12
+
+            # ── Bullish Flag ───────────────────────────────────────────────────
+            flag = _is_bull_flag(highs, lows, closes, i, cur_atr)
+            if flag:
+                patterns_found.append(
+                    f"🚩 Bull Flag ({flag['pole_pct']}% pole, {flag['retracement']:.0f}% retrace)"
+                )
+                pattern_score += 11   # high score — continuation pattern in uptrend
 
         else:   # ── BEARISH REVERSAL PATTERNS ────────────────────────────────
 
@@ -803,6 +1000,11 @@ def compute_signals(candles: list, pair: str, timeframe: str) -> list:
             tier = 'GOLDEN'
         else:
             tier = rsi_tier
+
+        # Block NORMAL tier for both LONG and SHORT — historically poor WR
+        # Only SILVER and GOLDEN have enough confluence to be reliable
+        if tier == 'NORMAL':
+            continue
 
         # Additional upgrade: double top/bottom in GOLDEN RSI zone
         has_double = any('Double' in p for p in patterns_found)

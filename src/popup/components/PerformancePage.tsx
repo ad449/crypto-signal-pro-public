@@ -391,8 +391,13 @@ const PerformancePage: React.FC = () => {
 
   const clearData = async () => {
     if (!confirm("Clear all performance data? This cannot be undone.")) return;
+    // Clear extension local storage outcomes
     await browser.runtime.sendMessage({ type: "CLEAR_PERFORMANCE" });
+    // Also clear recentSignals cache so old signals don't re-populate
+    await browser.storage.local.remove(['signalOutcomes', 'recentSignals', 'urgentSignal']);
     setStats(null); setOutcomes([]); setBTResult(""); setEngineStats(null);
+    // Reload fresh from clean engine DB
+    setTimeout(() => load(), 500);
   };
 
   // Filter + sort outcomes

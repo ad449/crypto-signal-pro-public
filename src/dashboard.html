@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>Crypto Signal Pro — RSI Dashboard</title>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    body{background:#0a0e17;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;min-height:100vh}
+    ::-webkit-scrollbar{width:5px;height:5px}
+    ::-webkit-scrollbar-track{background:#0d1117}
+    ::-webkit-scrollbar-thumb{background:#30363d;border-radius:3px}
+
+    /* ── Header ── */
+    .header{display:flex;align-items:center;justify-content:space-between;
+      padding:14px 20px;border-bottom:1px solid #21262d;background:#0d1117}
+    .header-left{display:flex;align-items:center;gap:12px}
+    .logo{font-size:20px;font-weight:800;color:#e6edf3;letter-spacing:-0.5px}
+    .logo span{color:#58a6ff}
+    .engine-dot{width:8px;height:8px;border-radius:50%;background:#f85149;display:inline-block;margin-right:4px}
+    .engine-dot.on{background:#3fb950;box-shadow:0 0 6px #3fb950}
+    .engine-status{font-size:12px;color:#8b949e}
+    .header-right{display:flex;gap:10px;align-items:center}
+    .filter-btn{padding:5px 14px;border-radius:20px;border:1px solid #30363d;
+      background:none;color:#8b949e;font-size:12px;cursor:pointer;transition:all .2s}
+    .filter-btn.active{background:#58a6ff22;border-color:#58a6ff;color:#58a6ff}
+    .filter-btn.long.active{background:#3fb95022;border-color:#3fb950;color:#3fb950}
+    .filter-btn.short.active{background:#f8514922;border-color:#f85149;color:#f85149}
+    .refresh-btn{padding:5px 10px;border-radius:6px;border:1px solid #30363d;
+      background:none;color:#8b949e;cursor:pointer;font-size:14px}
+    .refresh-btn:hover{border-color:#58a6ff;color:#58a6ff}
+    .tf-select{padding:5px 10px;border-radius:6px;border:1px solid #30363d;
+      background:#161b22;color:#e6edf3;font-size:12px;cursor:pointer}
+
+    /* ── Stats bar ── */
+    .stats-bar{display:flex;gap:0;border-bottom:1px solid #21262d;background:#0d1117}
+    .stat-item{flex:1;padding:10px 16px;border-right:1px solid #21262d;text-align:center}
+    .stat-item:last-child{border-right:none}
+    .stat-label{font-size:10px;color:#484f58;text-transform:uppercase;letter-spacing:.6px;margin-bottom:3px}
+    .stat-value{font-size:18px;font-weight:700}
+    .stat-sub{font-size:10px;color:#8b949e;margin-top:2px}
+
+    /* ── Layout ── */
+    .main{display:grid;grid-template-columns:1fr 300px;gap:0;height:calc(100vh - 100px)}
+    .heatmap-section{padding:16px;overflow:hidden;display:flex;flex-direction:column;gap:12px}
+    .sidebar{border-left:1px solid #21262d;overflow:hidden;background:#0d1117;
+      display:flex;flex-direction:column;height:100%}
+
+    /* ── Heatmap title ── */
+    .section-title{font-size:18px;font-weight:700;color:#e6edf3;margin-bottom:4px}
+    .section-sub{font-size:12px;color:#8b949e}
+
+    /* ── Legend ── */
+    .legend{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+    .legend-item{display:flex;align-items:center;gap:5px;font-size:11px;color:#8b949e}
+    .legend-dot{width:10px;height:10px;border-radius:2px}
+
+    /* ── Canvas container ── */
+    .canvas-wrap{flex:1;position:relative;background:#0d1117;border-radius:10px;
+      border:1px solid #21262d;overflow:hidden;min-height:400px}
+    #heatmapCanvas{width:100%;height:100%;display:block}
+    .tooltip{position:absolute;background:#161b22;border:1px solid #30363d;
+      border-radius:8px;padding:10px 12px;font-size:12px;pointer-events:none;
+      display:none;z-index:100;min-width:160px;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+    .tooltip-pair{font-size:14px;font-weight:700;color:#e6edf3;margin-bottom:6px}
+    .tooltip-row{display:flex;justify-content:space-between;gap:16px;
+      font-size:11px;color:#8b949e;margin-bottom:3px}
+    .tooltip-row span:last-child{color:#e6edf3;font-weight:600}
+
+    /* ── Sidebar ── */
+    .sidebar-section{border-bottom:1px solid #21262d;display:flex;flex-direction:column;
+      min-height:0;flex-shrink:0}
+    .sidebar-section.scrollable{flex:1;min-height:0;overflow:hidden}
+    .sidebar-section.scrollable .sidebar-inner{overflow-y:auto;max-height:100%;padding:0 14px 8px}
+    .sidebar-section:not(.scrollable){padding:12px 14px}
+    .sidebar-title{font-size:11px;font-weight:700;color:#484f58;
+      text-transform:uppercase;letter-spacing:.7px;margin-bottom:8px;
+      padding:10px 14px 0;flex-shrink:0}
+
+    /* ── ETA Card ── */
+    .eta-card{background:linear-gradient(135deg,#0d2333,#0d1f2a);
+      border:1px solid #1a4a6e;border-radius:10px;padding:14px;margin-bottom:10px;
+      text-align:center}
+    .eta-label{font-size:10px;color:#58a6ff;font-weight:700;letter-spacing:.6px;margin-bottom:6px}
+    .eta-time{font-size:28px;font-weight:800;color:#58a6ff;font-variant-numeric:tabular-nums}
+    .eta-sub{font-size:10px;color:#8b949e;margin-top:4px}
+    .eta-bar{height:3px;background:#1a3a50;border-radius:2px;margin-top:10px;overflow:hidden}
+    .eta-fill{height:100%;background:linear-gradient(90deg,#58a6ff,#3fb950);
+      border-radius:2px;transition:width .5s}
+
+    /* ── Signal cards ── */
+    .signal-candidate{display:flex;align-items:center;gap:8px;
+      padding:8px 0;border-bottom:1px solid #21262d}
+    .signal-candidate:last-child{border-bottom:none}
+    .sig-pair{font-size:13px;font-weight:700;color:#e6edf3;width:80px}
+    .sig-bar-wrap{flex:1;height:6px;background:#1c2128;border-radius:3px;overflow:hidden}
+    .sig-bar{height:100%;border-radius:3px;transition:width .4s}
+    .sig-rsi{font-size:12px;font-weight:700;width:36px;text-align:right}
+    .sig-eta{font-size:10px;color:#484f58;width:40px;text-align:right}
+    .sig-tf{font-size:10px;color:#484f58;width:28px}
+    .dir-badge{font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;
+      letter-spacing:.3px}
+    .dir-long{background:#3fb95022;color:#3fb950;border:1px solid #3fb95044}
+    .dir-short{background:#f8514922;color:#f85149;border:1px solid #f8514944}
+
+    /* ── Zone rsi colors ── */
+    .zone-ob{color:#f85149}
+    .zone-strong{color:#ff9800}
+    .zone-neutral{color:#8b949e}
+    .zone-weak{color:#58a6ff}
+    .zone-os{color:#3fb950}
+
+    /* ── Loading ── */
+    .loading-wrap{display:flex;align-items:center;justify-content:center;
+      height:100%;flex-direction:column;gap:12px}
+    .spinner{width:32px;height:32px;border:3px solid #21262d;
+      border-top-color:#58a6ff;border-radius:50%;animation:spin .8s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .no-data{color:#484f58;font-size:13px}
+
+    /* ── Trend Banner ── */
+    .trend-banner{display:flex;align-items:center;justify-content:center;gap:16px;
+      padding:14px 20px;font-weight:800;font-size:22px;letter-spacing:1px;
+      border-bottom:2px solid;text-transform:uppercase;transition:all .5s}
+    .trend-banner.bullish{background:linear-gradient(135deg,#0d2818,#0a1f12);
+      border-color:#3fb950;color:#3fb950;
+      box-shadow:0 0 30px rgba(63,185,80,0.25) inset}
+    .trend-banner.bearish{background:linear-gradient(135deg,#2d0a0a,#1a0505);
+      border-color:#f85149;color:#f85149;
+      box-shadow:0 0 30px rgba(248,81,73,0.25) inset}
+    .trend-banner.neutral{background:linear-gradient(135deg,#1a1a1a,#111);
+      border-color:#8b949e;color:#8b949e}
+    .trend-pulse{width:14px;height:14px;border-radius:50%;animation:pulse 1.5s ease-in-out infinite}
+    .bullish .trend-pulse{background:#3fb950;box-shadow:0 0 12px #3fb950}
+    .bearish .trend-pulse{background:#f85149;box-shadow:0 0 12px #f85149}
+    .neutral .trend-pulse{background:#8b949e}
+    @keyframes pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.3);opacity:.7}}
+      padding:4px 12px;border-radius:20px;border:1px solid #30363d;
+      background:#161b22;font-size:12px}
+  </style>
+</head>
+<body>
+
+<!-- Header -->
+<div class="header">
+  <div class="header-left">
+    <div class="logo">Crypto Signal <span>Pro</span></div>
+    <div class="engine-status">
+      <span class="engine-dot" id="engineDot"></span>
+      <span id="engineStatusText">Connecting…</span>
+    </div>
+    <div class="avg-rsi-badge">
+      AVG RSI: <strong id="avgRsi" style="color:#58a6ff">—</strong>
+    </div>
+  </div>
+  <div class="header-right">
+    <select class="tf-select" id="tfSelect">
+      <option value="15m">15 min</option>
+      <option value="1h">1 hour</option>
+      <option value="4h">4 hour</option>
+      <option value="6h">6 hour</option>
+    </select>
+    <button class="filter-btn active" id="btnAll" onclick="setFilter('all')">All</button>
+    <button class="filter-btn long" id="btnLong" onclick="setFilter('long')">📈 Long</button>
+    <button class="filter-btn short" id="btnShort" onclick="setFilter('short')">📉 Short</button>
+    <button class="refresh-btn" onclick="loadData()" title="Refresh">↻</button>
+  </div>
+</div>
+
+<!-- Trend Banner -->
+<div class="trend-banner neutral" id="trendBanner">
+  <div class="trend-pulse" id="trendPulse"></div>
+  <span id="trendText">⏳ Checking market trend...</span>
+  <div style="font-size:13px;font-weight:400;opacity:.7" id="trendSub"></div>
+</div>
+
+<!-- Stats bar -->
+<div class="stats-bar">
+  <div class="stat-item">
+    <div class="stat-label">Total Pairs</div>
+    <div class="stat-value" id="totalPairs">—</div>
+    <div class="stat-sub">monitored</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-label">Oversold</div>
+    <div class="stat-value zone-os" id="countOS">—</div>
+    <div class="stat-sub">RSI &lt; 33 · LONG zone</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-label">Near Oversold</div>
+    <div class="stat-value zone-weak" id="countNearOS">—</div>
+    <div class="stat-sub">RSI 33–45 · Watching</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-label">Overbought</div>
+    <div class="stat-value zone-ob" id="countOB">—</div>
+    <div class="stat-sub">RSI &gt; 70 · SHORT zone</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-label">Near Overbought</div>
+    <div class="stat-value zone-strong" id="countNearOB">—</div>
+    <div class="stat-sub">RSI 62–70 · Watching</div>
+  </div>
+  <div class="stat-item">
+    <div class="stat-label">Last Update</div>
+    <div class="stat-value" id="lastUpdate" style="font-size:14px">—</div>
+    <div class="stat-sub">auto refresh 15s</div>
+  </div>
+</div>
+
+<!-- Main -->
+<div class="main">
+  <!-- Heatmap -->
+  <div class="heatmap-section">
+    <div>
+      <div class="section-title">Crypto Market RSI Heatmap</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px">
+        <div class="legend">
+          <div class="legend-item"><div class="legend-dot" style="background:#f85149"></div>OVERBOUGHT</div>
+          <div class="legend-item"><div class="legend-dot" style="background:#ff9800"></div>STRONG</div>
+          <div class="legend-item"><div class="legend-dot" style="background:#484f58"></div>NEUTRAL</div>
+          <div class="legend-item"><div class="legend-dot" style="background:#58a6ff"></div>WEAK</div>
+          <div class="legend-item"><div class="legend-dot" style="background:#3fb950"></div>OVERSOLD</div>
+        </div>
+        <div class="avg-rsi-badge" id="marketBias">Market Bias: —</div>
+      </div>
+    </div>
+
+    <div class="canvas-wrap" id="canvasWrap">
+      <div class="loading-wrap" id="loadingWrap">
+        <div class="spinner"></div>
+        <div class="no-data">Loading RSI data…</div>
+      </div>
+      <canvas id="heatmapCanvas"></canvas>
+      <div class="tooltip" id="tooltip"></div>
+    </div>
+  </div>
+
+  <!-- Sidebar -->
+  <div class="sidebar">
+
+    <!-- ETA to next signal -->
+    <div class="sidebar-section">
+      <div class="sidebar-title">⏱ Next Signal ETA</div>
+      <div class="eta-card">
+        <div class="eta-label">ESTIMATED TIME</div>
+        <div class="eta-time" id="etaTime">—</div>
+        <div class="eta-sub" id="etaSub">Waiting for data…</div>
+        <div class="eta-bar"><div class="eta-fill" id="etaFill" style="width:0%"></div></div>
+      </div>
+    </div>
+
+    <!-- Near LONG signals -->
+    <div class="sidebar-section scrollable">
+      <div class="sidebar-title">📈 LONG Candidates (nearest oversold)</div>
+      <div class="sidebar-inner" id="longCandidates">
+        <div style="color:#484f58;font-size:12px;padding:8px 0">Loading…</div>
+      </div>
+    </div>
+
+    <!-- Near SHORT signals -->
+    <div class="sidebar-section scrollable">
+      <div class="sidebar-title">📉 SHORT Candidates (nearest overbought)</div>
+      <div class="sidebar-inner" id="shortCandidates">
+        <div style="color:#484f58;font-size:12px;padding:8px 0">Loading…</div>
+      </div>
+    </div>
+
+    <!-- Active signals -->
+    <div class="sidebar-section scrollable">
+      <div class="sidebar-title">🔔 Active Signals</div>
+      <div class="sidebar-inner" id="activeSignals">
+        <div style="color:#484f58;font-size:12px;padding:8px 0">Loading…</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+const ENGINE = 'http://127.0.0.1:8732';
+let allPairs = [];
+let filter   = 'all';
+let selTf    = '15m';
+let hoverIdx = -1;
+let cells    = [];   // [{x,y,w,h,pair,rsi,zone}]
+let cachedLayout = null; // stable layout so boxes don't jump on refresh
+
+// ── Colours ──────────────────────────────────────────────────────────────────
+function zoneColor(rsi, alpha=1) {
+  if (rsi >= 75) return `rgba(248,81,73,${alpha})`;
+  if (rsi >= 62) return `rgba(255,152,0,${alpha})`;
+  if (rsi >= 45) return `rgba(72,79,88,${alpha})`;
+  if (rsi >= 33) return `rgba(88,166,255,${alpha})`;
+  return `rgba(63,185,80,${alpha})`;
+}
+function zoneName(rsi) {
+  if (rsi >= 75) return 'OVERBOUGHT';
+  if (rsi >= 62) return 'STRONG';
+  if (rsi >= 45) return 'NEUTRAL';
+  if (rsi >= 33) return 'WEAK';
+  return 'OVERSOLD';
+}
+function zoneClass(rsi) {
+  if (rsi >= 75) return 'zone-ob';
+  if (rsi >= 62) return 'zone-strong';
+  if (rsi >= 45) return 'zone-neutral';
+  if (rsi >= 33) return 'zone-weak';
+  return 'zone-os';
+}
+function etaStr(mins) {
+  if (!mins || mins <= 0) return 'Now';
+  if (mins < 60) return `~${mins}m`;
+  const h = Math.floor(mins/60), m = mins % 60;
+  return m > 0 ? `~${h}h ${m}m` : `~${h}h`;
+}
+
+// ── Filter & TF ───────────────────────────────────────────────────────────────
+function setFilter(f) {
+  filter = f;
+  ['All','Long','Short'].forEach(n => {
+    document.getElementById('btn'+n).classList.remove('active');
+  });
+  document.getElementById('btn' + f.charAt(0).toUpperCase()+f.slice(1)).classList.add('active');
+  drawHeatmap();
+}
+document.getElementById('tfSelect').addEventListener('change', e => {
+  selTf = e.target.value; drawHeatmap();
+});
+
+// ── Load data ─────────────────────────────────────────────────────────────────
+async function fetchWithTimeout(url, ms=4000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(t);
+    return await r.json();
+  } catch(e) { clearTimeout(t); throw e; }
+}
+
+async function loadData() {
+  try {
+    // Quick health check first — also get market trend
+    const health = await fetchWithTimeout(`${ENGINE}/health`, 1500);
+    const marketTrend = health.market_trend || 'neutral';
+    const btcReason   = health.btc_trend_reason || '';
+
+    // Update trend banner
+    const banner = document.getElementById('trendBanner');
+    const trendText = document.getElementById('trendText');
+    const trendSub  = document.getElementById('trendSub');
+    banner.className = 'trend-banner ' + (
+      marketTrend === 'bullish' ? 'bullish' :
+      marketTrend === 'bearish' ? 'bearish' : 'neutral'
+    );
+    trendText.textContent =
+      marketTrend === 'bullish' ? '📈 MARKET TREND: BULLISH — LONG Signals Active' :
+      marketTrend === 'bearish' ? '📉 MARKET TREND: BEARISH — Waiting for Reversal' :
+                                  '↔ MARKET TREND: NEUTRAL';
+    trendSub.textContent = btcReason || '';
+
+    // Both data fetches in parallel
+    const [hmData, sigData] = await Promise.all([
+      fetchWithTimeout(`${ENGINE}/rsi-heatmap`, 4000),
+      fetchWithTimeout(`${ENGINE}/signals?limit=50`, 4000).catch(() => ({signals:[]})),
+    ]);
+
+    allPairs = hmData.pairs || [];
+    const avgRsi = hmData.avg_rsi || 0;
+    const eta    = hmData.next_signal_eta_minutes;
+
+    // Engine status
+    document.getElementById('engineDot').className = 'engine-dot on';
+    document.getElementById('engineStatusText').textContent =
+      `Engine online · ${hmData.total_pairs} pairs`;
+
+    // Stats
+    document.getElementById('avgRsi').textContent = avgRsi.toFixed(1);
+    document.getElementById('totalPairs').textContent = hmData.total_pairs;
+    document.getElementById('countOS').textContent   = allPairs.filter(p=>p.rsi_primary<33).length;
+    document.getElementById('countNearOS').textContent = allPairs.filter(p=>p.rsi_primary>=33&&p.rsi_primary<45).length;
+    document.getElementById('countOB').textContent   = allPairs.filter(p=>p.rsi_primary>=75).length;
+    document.getElementById('countNearOB').textContent = allPairs.filter(p=>p.rsi_primary>=62&&p.rsi_primary<75).length;
+    document.getElementById('lastUpdate').textContent = new Date().toLocaleTimeString();
+
+    // Market bias (small badge in canvas area)
+    const biasEl = document.getElementById('marketBias');
+    if (avgRsi < 45)      { biasEl.textContent='Avg RSI: WEAK 📉'; biasEl.style.color='#58a6ff'; }
+    else if (avgRsi > 60) { biasEl.textContent='Avg RSI: STRONG 📈'; biasEl.style.color='#3fb950'; }
+    else                  { biasEl.textContent='Avg RSI: NEUTRAL ↔'; biasEl.style.color='#8b949e'; }
+
+    // ETA
+    if (eta !== null && eta !== undefined) {
+      document.getElementById('etaTime').textContent = etaStr(eta);
+      document.getElementById('etaSub').textContent =
+        eta <= 0 ? 'Signal conditions met now!' :
+        `~${eta} candles until oversold/overbought`;
+      const pct = Math.max(5, Math.min(95, 100 - (eta/60)*100));
+      document.getElementById('etaFill').style.width = pct + '%';
+    } else {
+      document.getElementById('etaTime').textContent = '—';
+      document.getElementById('etaSub').textContent  = 'No pairs near signal zone';
+    }
+
+    // Sidebar: long candidates
+    // Sidebar: long candidates — sort LOW RSI first
+    const nearLong = allPairs
+      .filter(p => p.rsi_primary <= 45)
+      .sort((a,b) => a.rsi_primary - b.rsi_primary)
+      .slice(0, 12);
+    document.getElementById('longCandidates').innerHTML = nearLong.length ? nearLong.map(p => {
+      const rsi = (p.rsi && p.rsi[selTf]) ? p.rsi[selTf] : p.rsi_primary;
+      const pct = Math.max(2, (rsi/100)*100);
+      return `<div class="signal-candidate">
+        <div class="sig-pair">${p.pair.replace('USDT','')}</div>
+        <div class="sig-bar-wrap"><div class="sig-bar" style="width:${pct}%;background:${zoneColor(rsi)}"></div></div>
+        <div class="sig-rsi ${zoneClass(rsi)}">${rsi.toFixed(1)}</div>
+        <div class="sig-tf">${p.primary_tf}</div>
+        <div class="sig-eta">${p.eta_minutes > 0 ? etaStr(p.eta_minutes) : 'NOW'}</div>
+        <span class="dir-badge dir-long">L</span>
+      </div>`;
+    }).join('') : '<div style="color:#484f58;font-size:12px;padding:4px 0">No pairs near oversold</div>';
+
+    // Sidebar: short candidates
+    // Sidebar: short candidates — sort HIGH RSI first
+    const nearShort = allPairs
+      .filter(p => p.rsi_primary >= 60)
+      .sort((a,b) => b.rsi_primary - a.rsi_primary)
+      .slice(0, 12);
+    document.getElementById('shortCandidates').innerHTML = nearShort.length ? nearShort.map(p => {
+      const rsi = (p.rsi && p.rsi[selTf]) ? p.rsi[selTf] : p.rsi_primary;
+      const pct = Math.max(2, (rsi/100)*100);
+      const distToOB = Math.max(0, 75 - rsi);
+      const etaText  = rsi >= 75 ? 'NOW' : etaStr(Math.round(distToOB / 1.5) * 15);
+      return `<div class="signal-candidate">
+        <div class="sig-pair">${p.pair.replace('USDT','')}</div>
+        <div class="sig-bar-wrap"><div class="sig-bar" style="width:${pct}%;background:${zoneColor(rsi)}"></div></div>
+        <div class="sig-rsi ${zoneClass(rsi)}">${rsi.toFixed(1)}</div>
+        <div class="sig-tf">${p.primary_tf}</div>
+        <div class="sig-eta">${etaText}</div>
+        <span class="dir-badge dir-short">S</span>
+      </div>`;
+    }).join('') : '<div style="color:#484f58;font-size:12px;padding:4px 0">No pairs near overbought</div>';
+
+    // Active signals
+    const sigs = (sigData.signals||[]).filter(s=>s.status==='PENDING').slice(0,8);
+    document.getElementById('activeSignals').innerHTML = sigs.length ? sigs.map(s => {
+      const age = Math.floor((Date.now()-s.timestamp)/60000);
+      const isL = s.type==='LONG';
+      return `<div class="signal-candidate">
+        <div class="sig-pair" style="font-size:11px">${s.pair.replace('USDT','')}</div>
+        <span class="dir-badge ${isL?'dir-long':'dir-short'}">${s.type}</span>
+        <div style="flex:1;font-size:10px;color:#8b949e;margin-left:4px">${s.timeframe} · ${s.confidence}%</div>
+        <div style="font-size:10px;color:#484f58">${age}m ago</div>
+      </div>`;
+    }).join('') : '<div style="color:#484f58;font-size:12px;padding:4px 0">No active signals</div>';
+
+    // Draw — show canvas immediately
+    document.getElementById('loadingWrap').style.display='none';
+    document.getElementById('heatmapCanvas').style.display='block';
+    drawHeatmap();
+
+  } catch(e) {
+    document.getElementById('engineDot').className='engine-dot';
+    document.getElementById('engineStatusText').textContent=`Engine offline — ${e.message}`;
+    document.getElementById('loadingWrap').innerHTML=
+      `<div style="text-align:center;padding:20px">
+        <div style="font-size:32px;margin-bottom:12px">⚠️</div>
+        <div style="color:#f85149;font-size:14px;margin-bottom:8px">Cannot reach engine</div>
+        <div style="color:#8b949e;font-size:12px;margin-bottom:16px">${e.message}</div>
+        <div style="color:#484f58;font-size:11px;font-family:monospace;margin-bottom:16px">
+          curl http://localhost:8732/health
+        </div>
+        <button onclick="loadData()" style="padding:8px 20px;background:#58a6ff22;border:1px solid #58a6ff;
+          color:#58a6ff;border-radius:6px;cursor:pointer;font-size:13px">↻ Retry</button>
+      </div>`;
+    document.getElementById('loadingWrap').style.display='flex';
+  }
+}
+
+// ── Draw heatmap ──────────────────────────────────────────────────────────────
+// Stable seeded random so boxes don't jump on refresh
+function seededRand(seed) {
+  let s = seed;
+  return () => { s = (s * 1664525 + 1013904223) & 0xffffffff; return (s >>> 0) / 0xffffffff; };
+}
+
+function drawHeatmap() {
+  const canvas = document.getElementById('heatmapCanvas');
+  const wrap   = document.getElementById('canvasWrap');
+  canvas.width  = wrap.clientWidth  || 900;
+  canvas.height = wrap.clientHeight || 500;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle = '#0d1117';
+  ctx.fillRect(0,0,W,H);
+
+  // RSI axis lines
+  const RSI_LINES = [{v:90,c:'#f85149'},{v:80,c:'#ff980044'},{v:70,c:'#ff980033'},
+    {v:60,c:'#30363d'},{v:50,c:'#30363d'},{v:40,c:'#30363d'},{v:30,c:'#3fb95033'}];
+  const PAD = 30;
+  RSI_LINES.forEach(({v,c}) => {
+    const y = PAD + (1 - v/100) * (H - PAD*2);
+    ctx.strokeStyle = c; ctx.lineWidth = 1;
+    ctx.setLineDash([4,4]);
+    ctx.beginPath(); ctx.moveTo(PAD,y); ctx.lineTo(W-5,y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#484f58'; ctx.font = '10px monospace';
+    ctx.fillText(v, 4, y+4);
+  });
+
+  // Zone labels on right
+  const zones = [
+    {y:0.05,label:'OVERBOUGHT',c:'#f85149'},
+    {y:0.22,label:'STRONG',c:'#ff9800'},
+    {y:0.47,label:'NEUTRAL',c:'#484f58'},
+    {y:0.67,label:'WEAK',c:'#58a6ff'},
+    {y:0.87,label:'OVERSOLD',c:'#3fb950'},
+  ];
+  zones.forEach(({y,label,c}) => {
+    ctx.font='bold 11px sans-serif'; ctx.fillStyle=c+'88';
+    ctx.fillText(label, W-82, PAD + y*(H-PAD*2));
+  });
+
+  // Filter pairs
+  let pairs = [...allPairs];
+  if (filter==='long')  pairs = pairs.filter(p=>p.rsi_primary<=52).slice(0,80);
+  if (filter==='short') pairs = pairs.filter(p=>p.rsi_primary>=52).slice(0,80);
+
+  // Use selected TF rsi if available
+  pairs = pairs.map(p => ({
+    ...p,
+    displayRsi: p.rsi[selTf] ?? p.rsi_primary
+  }));
+
+  if (!pairs.length) {
+    ctx.fillStyle='#484f58'; ctx.font='14px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('No pairs to display', W/2, H/2);
+    ctx.textAlign='left'; return;
+  }
+
+  const count = pairs.length;
+  const cols  = Math.ceil(Math.sqrt(count * (W/H)));
+  const cw    = Math.floor((W-PAD) / cols);
+  const sz    = Math.max(22, Math.min(50, Math.floor(cw * 0.82)));
+
+  cells = [];
+
+  pairs.forEach((p, idx) => {
+    const rsi  = p.displayRsi;
+    const rand = seededRand(idx * 9301 + 49297); // stable per-pair seed
+
+    // Y: RSI-driven vertical position
+    const rsiY = PAD + (1 - rsi/100) * (H - PAD*2);
+    // X: spread evenly in columns with small stable jitter
+    const col  = idx % cols;
+    const xBase= PAD + col * cw + cw * 0.1;
+    const x    = xBase + rand() * (cw * 0.7);
+    const y    = rsiY  + (rand()-0.5) * 18;
+
+    const bx = Math.max(PAD, Math.min(W - sz - 4, x - sz/2));
+    const by = Math.max(PAD, Math.min(H - 14,     y - sz/2));
+
+    const isHover = idx === hoverIdx;
+    ctx.fillStyle   = isHover ? zoneColor(rsi, 0.4) : zoneColor(rsi, 0.18);
+    ctx.strokeStyle = isHover ? zoneColor(rsi, 1.0) : zoneColor(rsi, 0.55);
+    ctx.lineWidth   = isHover ? 1.5 : 0.8;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, sz, sz, 4);
+    ctx.fill(); ctx.stroke();
+
+    const name = p.pair.replace('USDT','');
+    ctx.fillStyle = isHover ? '#fff' : '#e6edf3';
+    const fs = name.length > 5 ? 9 : name.length > 4 ? 10 : 11;
+    ctx.font = `bold ${fs}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(name, bx + sz/2, by + sz*0.45);
+
+    ctx.font = `${fs-1}px monospace`;
+    ctx.fillStyle = zoneColor(rsi, 1);
+    ctx.fillText(rsi.toFixed(0), bx + sz/2, by + sz*0.75);
+    ctx.textAlign = 'left';
+
+    ctx.beginPath();
+    ctx.arc(bx + sz/2, by + sz - 4, 2.5, 0, Math.PI*2);
+    ctx.fillStyle = zoneColor(rsi, 1);
+    ctx.fill();
+
+    cells.push({bx, by, sz, pair:p.pair, rsi, zone:zoneName(rsi),
+                rsiTfs:p.rsi, eta:p.eta_minutes, primary_tf:p.primary_tf, idx});
+  });
+}
+
+// ── Tooltip ───────────────────────────────────────────────────────────────────
+const canvas = document.getElementById('heatmapCanvas');
+const tooltip = document.getElementById('tooltip');
+
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width/rect.width);
+  const my = (e.clientY - rect.top)  * (canvas.height/rect.height);
+
+  let found = null;
+  for (const c of cells) {
+    if (mx>=c.bx && mx<=c.bx+c.sz && my>=c.by && my<=c.by+c.sz) { found=c; break; }
+  }
+
+  if (found) {
+    hoverIdx = found.idx;
+    canvas.style.cursor = 'pointer';
+    const tfs = Object.entries(found.rsiTfs).map(([tf,v])=>`<div class="tooltip-row"><span>${tf}</span><span style="color:${zoneColor(v)}">${v.toFixed(1)}</span></div>`).join('');
+    const etaText = found.eta > 0 ? etaStr(found.eta) : 'In signal zone NOW';
+    tooltip.innerHTML = `
+      <div class="tooltip-pair">${found.pair.replace('USDT','/USDT')}</div>
+      <div class="tooltip-row"><span>Zone</span><span style="color:${zoneColor(found.rsi)}">${found.zone}</span></div>
+      <div class="tooltip-row"><span>RSI (${found.primary_tf})</span><span style="color:${zoneColor(found.rsi)}">${found.rsi.toFixed(1)}</span></div>
+      ${tfs}
+      <div class="tooltip-row" style="margin-top:4px;border-top:1px solid #30363d;padding-top:4px">
+        <span>Est. to signal</span><span style="color:#58a6ff">${etaText}</span>
+      </div>`;
+    const tx = e.clientX + 12;
+    const ty = e.clientY - 20;
+    tooltip.style.left = (tx + 180 > window.innerWidth ? tx - 200 : tx) + 'px';
+    tooltip.style.top  = ty + 'px';
+    tooltip.style.display = 'block';
+    drawHeatmap();
+  } else {
+    if (hoverIdx !== -1) { hoverIdx = -1; drawHeatmap(); }
+    tooltip.style.display = 'none';
+    canvas.style.cursor = 'default';
+  }
+});
+
+canvas.addEventListener('mouseleave', () => {
+  tooltip.style.display = 'none';
+  hoverIdx = -1; drawHeatmap();
+});
+
+// ── Resize ────────────────────────────────────────────────────────────────────
+window.addEventListener('resize', drawHeatmap);
+
+// ── Auto refresh ──────────────────────────────────────────────────────────────
+loadData();
+setInterval(loadData, 15000);
+</script>
+</body>
+</html>

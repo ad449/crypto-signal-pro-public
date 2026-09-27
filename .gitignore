@@ -16,6 +16,10 @@ __pycache__/
 # Database (live signal data — don't commit)
 python-engine/signals.db
 python-engine/*.db
+python-engine/*.log
+python-engine/guard_trades.log
+python-engine/bot_trades.log
+python-engine/engine.log
 
 # Python cache
 python-engine/__pycache__/

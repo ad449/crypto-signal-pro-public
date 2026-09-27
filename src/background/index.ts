@@ -36,7 +36,7 @@ const FETCH_TIMEOUT = 8_000;
 const DEBOUNCE_MS   = 200;   // analyse quickly on each new candle
 
 const TF_MAP: Record<Timeframe, string> = {
-  '1m':'1m','5m':'5m','15m':'15m','30m':'30m','1h':'1h','4h':'4h','1d':'1d',
+  '1m':'1m','5m':'5m','15m':'15m','30m':'30m','1h':'1h','4h':'4h','6h':'6h','1d':'1d',
 };
 
 // ─── State ────────────────────────────────────────────────────────────────────
@@ -189,7 +189,7 @@ function runAnalysis(pair: CryptoPair, tf: Timeframe, candles: OHLCV[]): void {
 // ─── Signal Emission ──────────────────────────────────────────────────────────
 
 const CANDLE_SECS: Record<Timeframe, number> = {
-  '1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'1d':86400,
+  '1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'6h':21600,'1d':86400,
 };
 
 function emitSignal(sig: Signal): void {
@@ -204,17 +204,73 @@ function emitSignal(sig: Signal): void {
   browser.storage.local.set({ recentSignals }).catch(() => {});
   trackSignal(sig);
 
-  console.log(`[Signal] ${sig.type} ${sig.pair} ${sig.timeframe} | ${sig.confidence}% | $${sig.entry}`);
+  // ── Determine urgency ─────────────────────────────────────────────────────
+  const isUrgent = sig.tier === 'GOLDEN' && sig.confidence >= 85;
+  const isHot    = (sig.tier === 'GOLDEN' && sig.confidence >= 75) ||
+                   (sig.tier === 'SILVER' && sig.confidence >= 90);
+
+  console.log(`[Signal${isUrgent ? ' 🚨URGENT' : isHot ? ' 🔥HOT' : ''}] ${sig.type} ${sig.pair} ${sig.timeframe} | ${sig.confidence}% ${sig.tier} | $${sig.entry}`);
+
+  // ── Store urgent flag so popup can show banner ────────────────────────────
+  if (isUrgent || isHot) {
+    browser.storage.local.set({
+      urgentSignal: {
+        ...sig,
+        isUrgent,
+        detectedAt: Date.now(),
+      }
+    }).catch(() => {});
+  }
 
   if (settings.notificationsEnabled) {
     const id = `sig_${sig.id}`;
     notifMap.set(id, sig);
-    browser.notifications.create(id, {
-      type: 'basic',
-      iconUrl: browser.runtime.getURL('icons/icon48.png'),
-      title: `${sig.type === 'LONG' ? '📈 LONG 🟢' : '📉 SHORT 🔴'} — ${sig.pair.replace('USDT', '/USDT')}`,
-      message: `${sig.timeframe.toUpperCase()} | ${sig.confidence}% | $${sig.entry.toLocaleString()} | ${sig.reasons.slice(0,2).join(' · ')}`,
-    }).catch(() => {});
+
+    if (isUrgent) {
+      // 🚨 URGENT — fire TWO notifications back to back for maximum visibility
+      const dirEmoji = sig.type === 'LONG' ? '📈🟢' : '📉🔴';
+      const urgentTitle = `🚨 URGENT ${dirEmoji} ${sig.pair.replace('USDT', '/USDT')} — ${sig.confidence}% GOLDEN`;
+      const urgentMsg   = `${sig.timeframe.toUpperCase()} | Entry $${sig.entry.toLocaleString()} | SL $${sig.stopLoss.toLocaleString()} | TP $${sig.takeProfit.toLocaleString()} | RR ${sig.riskReward.toFixed(1)}x`;
+
+      browser.notifications.create(id, {
+        type:     'basic',
+        iconUrl:  browser.runtime.getURL('icons/icon96.png'),
+        title:    urgentTitle,
+        message:  urgentMsg,
+        priority: 2,
+      }).catch(() => {});
+
+      // Second notification 2s later for extra attention
+      setTimeout(() => {
+        browser.notifications.create(`${id}_2`, {
+          type:    'basic',
+          iconUrl: browser.runtime.getURL('icons/icon96.png'),
+          title:   `🚨 ${sig.type} ${sig.pair.replace('USDT','')} — DON'T MISS THIS`,
+          message: `${sig.tier} signal | ${sig.confidence}% confidence | ${sig.reasons.slice(0,3).join(' · ')}`,
+          priority: 2,
+        }).catch(() => {});
+        notifMap.set(`${id}_2`, sig);
+      }, 2000);
+
+    } else if (isHot) {
+      // 🔥 HOT — single prominent notification
+      browser.notifications.create(id, {
+        type:    'basic',
+        iconUrl: browser.runtime.getURL('icons/icon96.png'),
+        title:   `🔥 ${sig.type === 'LONG' ? '📈 LONG' : '📉 SHORT'} ${sig.pair.replace('USDT', '/USDT')} — ${sig.confidence}%`,
+        message: `${sig.timeframe.toUpperCase()} ${sig.tier} | $${sig.entry.toLocaleString()} → TP $${sig.takeProfit.toLocaleString()} | RR ${sig.riskReward.toFixed(1)}x`,
+        priority: 1,
+      }).catch(() => {});
+
+    } else {
+      // Normal notification
+      browser.notifications.create(id, {
+        type:    'basic',
+        iconUrl: browser.runtime.getURL('icons/icon48.png'),
+        title:   `${sig.type === 'LONG' ? '📈 LONG 🟢' : '📉 SHORT 🔴'} — ${sig.pair.replace('USDT', '/USDT')}`,
+        message: `${sig.timeframe.toUpperCase()} | ${sig.confidence}% | $${sig.entry.toLocaleString()} | ${sig.reasons.slice(0,2).join(' · ')}`,
+      }).catch(() => {});
+    }
   }
 }
 
@@ -848,14 +904,29 @@ browser.runtime.onMessage.addListener(
       // ────────────────────────────────────────────────────────────────────
 
       case 'GET_ENGINE_STATUS':
-        reply({
-          pythonEngineAvailable,
-          pythonEngineBootstrapping: engineBootstrapping,
-          wsState: ws?.readyState ?? -1,
-          pairs: settings.activePairs.length,
-          timeframes: settings.activeTimeframes.length,
+        // Also return urgent signal if any (within last 5 min)
+        browser.storage.local.get('urgentSignal').then((d: any) => {
+          const us = d.urgentSignal;
+          const fresh = us && (Date.now() - us.detectedAt) < 5 * 60 * 1000;
+          reply({
+            pythonEngineAvailable,
+            pythonEngineBootstrapping: engineBootstrapping,
+            wsState: ws?.readyState ?? -1,
+            pairs: settings.activePairs.length,
+            timeframes: settings.activeTimeframes.length,
+            urgentSignal: fresh ? us : null,
+          });
+        }).catch(() => {
+          reply({
+            pythonEngineAvailable,
+            pythonEngineBootstrapping: engineBootstrapping,
+            wsState: ws?.readyState ?? -1,
+            pairs: settings.activePairs.length,
+            timeframes: settings.activeTimeframes.length,
+            urgentSignal: null,
+          });
         });
-        break;
+        return true;
 
       case 'GET_STATUS':
         reply({

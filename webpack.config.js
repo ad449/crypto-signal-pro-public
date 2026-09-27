@@ -107,6 +107,11 @@ const popupConfig = {
       chunksSortMode: 'manual',
       inject: 'body',
     }),
+    new CopyWebpackPlugin({
+      patterns: [
+        { from: path.join(src, 'dashboard.html'), to: path.join(dist, 'dashboard.html') },
+      ],
+    }),
   ],
   performance: { hints: false },
   stats: { colors: true, modules: false, assets: true },
