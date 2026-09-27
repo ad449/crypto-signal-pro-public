@@ -112,10 +112,10 @@ PAIRS: List[str] = []
 
 # Best timeframes from 7-day backtest (4h=82% WR, 6h=80.5%, 15m=71%, 30m=66%)
 # Drop 1h (58.8%) and 1d (33%)
-TIMEFRAMES = ['5m', '15m', '1h', '4h', '6h']  # 5m added for 15m confirmation gate
+TIMEFRAMES = ['5m', '15m', '1h', '4h', '6h']  # 5m included as signal TF
 
 # Minimum confidence — 60% is optimal (best EV from analysis)
-MIN_CONFIDENCE = 60
+MIN_CONFIDENCE = 70  # minimum confidence for all signals
 
 TF_TO_BINANCE = {
     '1m':'1m','5m':'5m','15m':'15m','30m':'30m',

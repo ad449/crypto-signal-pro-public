@@ -498,8 +498,12 @@ async function runBacktest(): Promise<{ added: number }> {
     };
 
     const recent = data.recent ?? [];
+    const MIN_CONF = _settings.confidenceThreshold > 0 ? _settings.confidenceThreshold : 70;
 
     for (const row of recent) {
+      // Skip below confidence threshold — respects user settings
+      if ((row.confidence ?? 0) < MIN_CONF) continue;
+
       // Skip if already tracked
       if (signalOutcomes.some(o => o.signal.id === row.id)) continue;
 
@@ -574,11 +578,13 @@ async function runBacktest(): Promise<{ added: number }> {
 // runWorkerSync removed — backtest now uses Python engine /performance endpoint
 
 function calcStats(outcomes: SignalOutcome[]): PerformanceStats {
-  const resolved = outcomes.filter(o => o.status === 'WIN' || o.status === 'LOSS');
+  // Only include signals with confidence >= 70
+  const validOutcomes = outcomes.filter(o => (o.signal.confidence ?? 0) >= 70);
+  const resolved = validOutcomes.filter(o => o.status === 'WIN' || o.status === 'LOSS');
   const wins     = resolved.filter(o => o.status === 'WIN');
   const losses   = resolved.filter(o => o.status === 'LOSS');
-  const pending  = outcomes.filter(o => o.status === 'PENDING').length;
-  const expired  = outcomes.filter(o => o.status === 'EXPIRED').length;
+  const pending  = validOutcomes.filter(o => o.status === 'PENDING').length;
+  const expired  = validOutcomes.filter(o => o.status === 'EXPIRED').length;
 
   const winRate = resolved.length > 0 ? Math.round((wins.length / resolved.length) * 100) : 0;
   const avgRRAchieved = wins.length > 0
@@ -622,11 +628,11 @@ function calcStats(outcomes: SignalOutcome[]): PerformanceStats {
   });
 
   return {
-    totalSignals: outcomes.length, wins: wins.length, losses: losses.length,
+    totalSignals: validOutcomes.length, wins: wins.length, losses: losses.length,
     pending, expired, winRate, avgRRAchieved, avgRRTarget, profitFactor,
     bestPair: best(byPair), bestTimeframe: best(byTimeframe), bestTier: best(byTier),
     avgConfidence, byPair, byTimeframe, byTier, byType,
-    last30Days: outcomes.slice(0, 100), equityCurve,
+    last30Days: validOutcomes.slice(0, 100), equityCurve,
   };
 }
 

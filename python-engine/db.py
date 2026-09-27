@@ -116,7 +116,8 @@ def get_recent_signals(limit: int = 50) -> list:
     conn = get_conn()
     rows = conn.execute(
         "SELECT * FROM signals "
-        "WHERE (source IS NULL OR source != 'test') "   # ← exclude test signals
+        "WHERE (source IS NULL OR source != 'test') "
+        "AND confidence >= 70 "
         "ORDER BY timestamp DESC LIMIT ?", (limit,)
     ).fetchall()
     conn.close()
@@ -150,6 +151,7 @@ def get_performance_stats() -> dict:
     rows = conn.execute(
         "SELECT * FROM signals WHERE status IN ('WIN','LOSS','EXPIRED') "
         "AND (source IS NULL OR source != 'test') "
+        "AND confidence >= 70 "
         "ORDER BY timestamp DESC"
     ).fetchall()
 
@@ -157,6 +159,7 @@ def get_performance_stats() -> dict:
     pending_rows = conn.execute(
         "SELECT * FROM signals WHERE status = 'PENDING' "
         "AND (source IS NULL OR source != 'test') "
+        "AND confidence >= 70 "
         "ORDER BY timestamp DESC"
     ).fetchall()
     conn.close()

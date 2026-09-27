@@ -400,8 +400,9 @@ const PerformancePage: React.FC = () => {
     setTimeout(() => load(), 500);
   };
 
-  // Filter + sort outcomes
+  // Filter + sort outcomes — only show >=70% confidence
   const filtered = outcomes
+    .filter(o => (o.signal.confidence ?? 0) >= 70)          // ← min 70% conf
     .filter(o => (o.source ?? 'live') !== 'test')           // ← exclude test signals
     .filter(o => filter === "ALL" || o.status === filter)
     .filter(o => !search || o.signal.pair.toLowerCase().includes(search.toLowerCase()) || o.signal.type.toLowerCase().includes(search.toLowerCase()))
