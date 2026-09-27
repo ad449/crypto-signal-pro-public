@@ -1,0 +1,35 @@
+{
+  "generated": "2026-09-24T14:30:06.215893+00:00",
+  "pairs": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "XRPUSDT",
+    "BNBUSDT",
+    "DOGEUSDT",
+    "ADAUSDT",
+    "LINKUSDT"
+  ],
+  "timeframes": [
+    "1h",
+    "4h"
+  ],
+  "window": "7 days",
+  "elapsed_s": 14.9,
+  "stats": {
+    "total": 0,
+    "resolved": 0,
+    "wins": 0,
+    "losses": 0,
+    "expired": 0,
+    "wr": 0,
+    "ev": 0,
+    "pf": 0,
+    "total_r": 0,
+    "max_dd": 0,
+    "avg_rr_w": 0,
+    "avg_bars": 0,
+    "avg_conf": 0
+  },
+  "signals": []
+}
