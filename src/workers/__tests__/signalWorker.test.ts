@@ -176,11 +176,14 @@ describe('generateSignals', () => {
     // Import computeIndicators indirectly through a fresh set of candles
     const { calculateRSI: r, calculateEMA: e, calculateMACD: m, calculateATR: a, detectSupportResistance: s, detectTrendLines: t } = require('../signalWorker');
     const indicators = {
-      rsi: r(candles, 14),
-      ema20: e(candles, 20),
+      rsi:   r(candles, 14),
+      ema7:  e(candles, 7),
+      ema21: e(candles, 21),
       ema50: e(candles, 50),
-      macd: m(candles),
-      atr: a(candles, 14),
+      ema100: e(candles, 100),
+      ema200: e(candles, 200),
+      macd:  m(candles),
+      atr:   a(candles, 14),
       supportResistanceLevels: s(candles),
       trendLines: t(candles),
     };
@@ -194,11 +197,14 @@ describe('generateSignals', () => {
     const candles = makeCandles(closes);
     const { calculateRSI: r, calculateEMA: e, calculateMACD: m, calculateATR: a, detectSupportResistance: s, detectTrendLines: t } = require('../signalWorker');
     const indicators = {
-      rsi: r(candles, 14),
-      ema20: e(candles, 20),
+      rsi:   r(candles, 14),
+      ema7:  e(candles, 7),
+      ema21: e(candles, 21),
       ema50: e(candles, 50),
-      macd: m(candles),
-      atr: a(candles, 14),
+      ema100: e(candles, 100),
+      ema200: e(candles, 200),
+      macd:  m(candles),
+      atr:   a(candles, 14),
       supportResistanceLevels: s(candles),
       trendLines: t(candles),
     };
@@ -229,11 +235,14 @@ describe('generateSignals', () => {
     }));
     const { calculateRSI: r, calculateEMA: e, calculateMACD: m, calculateATR: a, detectSupportResistance: s, detectTrendLines: t } = require('../signalWorker');
     const indicators = {
-      rsi: r(base, 14),
-      ema20: e(base, 20),
+      rsi:   r(base, 14),
+      ema7:  e(base, 7),
+      ema21: e(base, 21),
       ema50: e(base, 50),
-      macd: m(base),
-      atr: a(base, 14),
+      ema100: e(base, 100),
+      ema200: e(base, 200),
+      macd:  m(base),
+      atr:   a(base, 14),
       supportResistanceLevels: s(base),
       trendLines: t(base),
     };

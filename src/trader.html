@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>Crypto Signal Pro — Trader</title>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    body{background:#0a0e17;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;min-height:100vh;font-size:13px}
+    ::-webkit-scrollbar{width:5px;height:5px}
+    ::-webkit-scrollbar-track{background:#0d1117}
+    ::-webkit-scrollbar-thumb{background:#30363d;border-radius:3px}
+
+    /* ── Animations ── */
+    @keyframes spin    { to{transform:rotate(360deg)} }
+    @keyframes fadeIn  { from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:none} }
+    @keyframes pulse   { 0%,100%{opacity:1} 50%{opacity:.4} }
+    @keyframes glow    { 0%,100%{box-shadow:0 0 6px #3fb95066} 50%{box-shadow:0 0 14px #3fb950cc} }
+
+    /* ── Layout ── */
+    .header{background:#0d1117;border-bottom:1px solid #21262d;padding:0 20px;display:flex;align-items:center;justify-content:space-between;height:54px;position:sticky;top:0;z-index:100;backdrop-filter:blur(8px)}
+    .logo{display:flex;align-items:center;gap:10px}
+    .logo-icon{width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#1a3a5c,#0d1117);border:1px solid #30363d;display:flex;align-items:center;justify-content:center;font-size:16px}
+    .logo-title{font-size:16px;font-weight:800;letter-spacing:-.3px}
+    .logo-sub{font-size:10px;color:#8b949e;margin-top:1px}
+    .header-right{display:flex;align-items:center;gap:10px}
+    .status-pill{display:flex;align-items:center;gap:5px;padding:4px 12px;border-radius:20px;font-size:11px;font-weight:700;border:1px solid}
+    .status-pill.online{background:rgba(63,185,80,.08);border-color:rgba(63,185,80,.3);color:#3fb950}
+    .status-pill.offline{background:rgba(248,81,73,.08);border-color:rgba(248,81,73,.3);color:#f85149}
+    .status-pill.warning{background:rgba(210,153,34,.08);border-color:rgba(210,153,34,.3);color:#d29922}
+    .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+    .dot.green{background:#3fb950;box-shadow:0 0 5px #3fb950;animation:pulse 2s infinite}
+    .dot.red{background:#f85149}
+    .dot.yellow{background:#d29922;animation:pulse 2s infinite}
+
+    /* ── Main grid ── */
+    .main{display:grid;grid-template-columns:340px 1fr;gap:0;height:calc(100vh - 54px);overflow:hidden}
+    .sidebar{border-right:1px solid #21262d;overflow-y:auto;background:#0d1117;display:flex;flex-direction:column}
+    .content{overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+
+    /* ── Cards ── */
+    .card{background:#161b22;border:1px solid #30363d;border-radius:12px;overflow:hidden;animation:fadeIn .3s ease both}
+    .card:hover{border-color:#484f58}
+    .card-header{padding:12px 16px;border-bottom:1px solid #21262d;display:flex;align-items:center;justify-content:space-between}
+    .card-title{font-size:11px;font-weight:700;color:#8b949e;text-transform:uppercase;letter-spacing:.7px;display:flex;align-items:center;gap:6px}
+    .card-body{padding:14px 16px}
+
+    /* ── Connection card ── */
+    .conn-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+    .conn-stat{background:#0d1117;border-radius:8px;padding:10px 12px;border:1px solid #21262d;text-align:center}
+    .conn-stat-val{font-size:20px;font-weight:900;line-height:1}
+    .conn-stat-label{font-size:10px;color:#8b949e;margin-top:3px}
+    .balance-big{font-size:32px;font-weight:900;color:#3fb950;letter-spacing:-.5px;margin-bottom:4px}
+    .balance-sub{font-size:11px;color:#8b949e}
+    .ip-box{background:#1c0d0d;border:1px solid rgba(248,81,73,.3);border-radius:8px;padding:12px;margin-bottom:10px}
+
+    /* ── Buttons ── */
+    .btn{padding:8px 16px;border-radius:7px;border:none;font-size:12px;font-weight:700;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:5px}
+    .btn:disabled{opacity:.4;cursor:not-allowed}
+    .btn-primary{background:linear-gradient(135deg,#388bfd,#58a6ff);color:#0d1117}
+    .btn-primary:hover:not(:disabled){background:linear-gradient(135deg,#58a6ff,#79c0ff)}
+    .btn-green{background:linear-gradient(135deg,#238636,#3fb950);color:#fff}
+    .btn-green:hover:not(:disabled){background:linear-gradient(135deg,#3fb950,#56d364)}
+    .btn-red{background:rgba(248,81,73,.15);border:1px solid rgba(248,81,73,.4);color:#f85149}
+    .btn-red:hover:not(:disabled){background:rgba(248,81,73,.25)}
+    .btn-ghost{background:#1c2128;border:1px solid #30363d;color:#e6edf3}
+    .btn-ghost:hover:not(:disabled){border-color:#58a6ff;color:#58a6ff}
+    .btn-sm{padding:5px 10px;font-size:11px;border-radius:5px}
+
+    /* ── Input ── */
+    .input{background:#0d1117;border:1px solid #30363d;border-radius:7px;color:#e6edf3;font-size:12px;padding:8px 12px;width:100%;outline:none;transition:border-color .15s;font-family:monospace}
+    .input:focus{border-color:rgba(88,166,255,.5)}
+    .input-label{font-size:10px;color:#8b949e;margin-bottom:4px;text-transform:uppercase;letter-spacing:.5px}
+    .input-group{margin-bottom:10px}
+    .form-row{display:grid;gap:10px;margin-bottom:10px}
+    .form-row.two{grid-template-columns:1fr 1fr}
+    select.input{cursor:pointer}
+
+    /* ── Toggle ── */
+    .toggle-row{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid #21262d}
+    .toggle-row:last-child{border-bottom:none}
+    .switch{position:relative;width:36px;height:20px;flex-shrink:0}
+    .switch input{opacity:0;width:0;height:0}
+    .slider{position:absolute;inset:0;background:#30363d;border-radius:20px;transition:.2s;cursor:pointer}
+    .slider::before{content:'';position:absolute;width:14px;height:14px;left:3px;bottom:3px;background:#8b949e;border-radius:50%;transition:.2s}
+    input:checked + .slider{background:#3fb950}
+    input:checked + .slider::before{transform:translateX(16px);background:#fff}
+
+    /* ── Signals list ── */
+    .signal-item{padding:10px 14px;border-bottom:1px solid #21262d;cursor:pointer;transition:background .12s}
+    .signal-item:last-child{border-bottom:none}
+    .signal-item:hover{background:rgba(88,166,255,.04)}
+    .signal-item.selected{background:rgba(88,166,255,.08);border-left:2px solid #58a6ff}
+    .sig-pair{font-size:13px;font-weight:700;color:#e6edf3}
+    .sig-badge{display:inline-flex;align-items:center;font-size:10px;font-weight:800;padding:2px 7px;border-radius:4px;border:1px solid}
+    .sig-badge.long{background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.4);color:#3fb950}
+    .sig-badge.short{background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.4);color:#f85149}
+    .sig-meta{font-size:10px;color:#8b949e;margin-top:3px;display:flex;align-items:center;gap:6px}
+    .tier-badge{font-size:10px;padding:1px 6px;border-radius:3px;font-weight:700}
+    .tier-GOLDEN{background:rgba(255,215,0,.12);color:#ffd700;border:1px solid rgba(255,215,0,.3)}
+    .tier-SILVER{background:rgba(139,148,158,.12);color:#c9d1d9;border:1px solid rgba(139,148,158,.3)}
+    .tier-NORMAL{background:rgba(88,166,255,.1);color:#79c0ff;border:1px solid rgba(88,166,255,.25)}
+    .sig-prices{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:6px}
+    .sig-price-box{background:#0d1117;border-radius:5px;padding:5px 8px;border:1px solid #21262d;text-align:center}
+    .sig-price-label{font-size:9px;color:#484f58;text-transform:uppercase}
+    .sig-price-val{font-size:11px;font-weight:700;margin-top:1px}
+
+    /* ── Position cards ── */
+    .pos-card{background:#0d1117;border-radius:10px;padding:14px;border:1px solid #21262d;margin-bottom:10px;position:relative}
+    .pos-card:last-child{margin-bottom:0}
+    .pos-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+    .pos-symbol{font-size:16px;font-weight:800}
+    .pos-pnl{font-size:18px;font-weight:900}
+    .pos-pnl.pos{color:#3fb950}
+    .pos-pnl.neg{color:#f85149}
+    .pos-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
+    .pos-metric{background:#161b22;border-radius:6px;padding:8px;border:1px solid #30363d;text-align:center}
+    .pos-metric-label{font-size:9px;color:#484f58;text-transform:uppercase}
+    .pos-metric-val{font-size:12px;font-weight:700;color:#e6edf3;margin-top:2px}
+    .pos-levels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
+    .pos-level{border-radius:6px;padding:8px;border:1px solid;text-align:center}
+    .pos-level.sl{background:rgba(248,81,73,.07);border-color:rgba(248,81,73,.25)}
+    .pos-level.tp{background:rgba(63,185,80,.07);border-color:rgba(63,185,80,.25)}
+    .pos-level.trail{background:rgba(38,166,154,.07);border-color:rgba(38,166,154,.25)}
+    .pos-level-label{font-size:9px;font-weight:700;text-transform:uppercase}
+    .pos-level.sl .pos-level-label{color:#f85149}
+    .pos-level.tp .pos-level-label{color:#3fb950}
+    .pos-level.trail .pos-level-label{color:#26a69a}
+    .pos-level-val{font-size:12px;font-weight:800;margin-top:2px}
+    .pos-level.sl .pos-level-val{color:#f85149}
+    .pos-level.tp .pos-level-val{color:#3fb950}
+    .pos-level.trail .pos-level-val{color:#26a69a}
+    .guard-row{display:flex;align-items:center;justify-content:space-between}
+    .guard-active{font-size:11px;color:#3fb950;font-weight:600}
+    .guard-inactive{font-size:11px;color:#d29922;font-weight:600}
+    .prog-bar{height:4px;border-radius:2px;background:#21262d;overflow:hidden;margin-top:6px}
+    .prog-fill{height:100%;border-radius:2px;transition:width .5s ease}
+
+    /* ── Trade history ── */
+    .trade-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #21262d}
+    .trade-row:last-child{border-bottom:none}
+    .trade-symbol{font-size:12px;font-weight:700;width:60px}
+    .trade-dir{font-size:10px;font-weight:700;width:42px}
+    .trade-prices{flex:1;font-size:11px;color:#8b949e}
+    .trade-pnl{font-size:13px;font-weight:800;width:64px;text-align:right}
+
+    /* ── Stats row ── */
+    .stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+    .stat-card{background:#0d1117;border-radius:8px;padding:12px;border:1px solid #21262d;text-align:center}
+    .stat-val{font-size:22px;font-weight:900;line-height:1}
+    .stat-label{font-size:9px;color:#8b949e;margin-top:3px;text-transform:uppercase;letter-spacing:.5px}
+
+    /* ── Trade panel (right side) ── */
+    .trade-panel{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:16px}
+    .trade-panel-title{font-size:13px;font-weight:700;margin-bottom:14px;display:flex;align-items:center;gap:6px}
+
+    /* ── Toast ── */
+    #toast{position:fixed;bottom:20px;right:20px;padding:12px 18px;border-radius:10px;font-size:13px;font-weight:600;z-index:9999;display:none;max-width:340px;border:1px solid;animation:fadeIn .2s ease}
+    #toast.success{background:#0d2212;border-color:rgba(63,185,80,.4);color:#3fb950}
+    #toast.error{background:#1f0a0a;border-color:rgba(248,81,73,.4);color:#f85149}
+    #toast.info{background:#0a1a2e;border-color:rgba(88,166,255,.4);color:#58a6ff}
+
+    /* ── Spinner ── */
+    .spin{display:inline-block;animation:spin .7s linear infinite}
+
+    /* ── Empty state ── */
+    .empty{text-align:center;padding:32px 16px;color:#484f58}
+    .empty-icon{font-size:40px;opacity:.25;margin-bottom:10px}
+    .empty-text{font-size:13px}
+
+    /* ── Conf bar ── */
+    .conf-bar{height:3px;border-radius:2px;background:#21262d;overflow:hidden}
+    .conf-fill{height:100%;border-radius:2px}
+
+    /* ── Sidebar sections ── */
+    .sidebar-section{border-bottom:1px solid #21262d}
+    .sidebar-section-title{padding:10px 14px;font-size:10px;font-weight:700;color:#484f58;text-transform:uppercase;letter-spacing:.7px;background:#0a0e17}
+
+    /* ── Paper mode banner ── */
+    .paper-banner{background:rgba(210,153,34,.08);border:1px solid rgba(210,153,34,.3);border-radius:8px;padding:8px 12px;font-size:11px;color:#d29922;display:flex;align-items:center;gap:7px;margin-bottom:12px}
+  </style>
+</head>
+<body>
+
+<!-- ── HEADER ────────────────────────────────────────────────────────────────── -->
+<div class="header">
+  <div class="logo">
+    <div class="logo-icon">💹</div>
+    <div>
+      <div class="logo-title">Trader Dashboard</div>
+      <div class="logo-sub">Crypto Signal Pro</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <div id="enginePill" class="status-pill offline">
+      <span class="dot red" id="engineDot"></span>
+      <span id="engineText">Engine Offline</span>
+    </div>
+    <div id="connPill" class="status-pill offline">
+      <span class="dot red" id="connDot"></span>
+      <span id="connText">Not Connected</span>
+    </div>
+    <div id="guardPill" class="status-pill warning">
+      <span class="dot yellow" id="guardDot"></span>
+      <span id="guardText">Guard Off</span>
+    </div>
+    <button class="btn btn-ghost btn-sm" onclick="loadAll()">↺ Refresh</button>
+  </div>
+</div>
+
+<!-- ── MAIN ──────────────────────────────────────────────────────────────────── -->
+<div class="main">
+
+  <!-- ── LEFT SIDEBAR — Signal list + Config ── -->
+  <div class="sidebar">
+
+    <!-- Config section -->
+    <div class="sidebar-section">
+      <div class="sidebar-section-title">⚙ Trade Configuration</div>
+      <div style="padding:12px 14px">
+
+        <!-- Paper mode toggle -->
+        <div class="toggle-row" style="margin-bottom:10px">
+          <div>
+            <div style="font-size:12px;font-weight:600">Paper Mode</div>
+            <div style="font-size:10px;color:#8b949e">Simulate trades, no real orders</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="paperMode" checked onchange="onPaperToggle()">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <!-- API Keys -->
+        <div id="apiSection">
+          <div class="input-group">
+            <div class="input-label">API Key</div>
+            <input class="input" type="text" id="apiKey" placeholder="Binance Futures API key…" autocomplete="off" spellcheck="false"/>
+          </div>
+          <div class="input-group">
+            <div class="input-label">API Secret</div>
+            <div style="position:relative">
+              <input class="input" type="password" id="apiSecret" placeholder="API secret…" autocomplete="off" spellcheck="false" style="padding-right:36px"/>
+              <button onclick="toggleSecret()" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;color:#8b949e;cursor:pointer;font-size:14px" id="secretEye">👁️</button>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" style="width:100%;justify-content:center;margin-bottom:10px" onclick="testConnection()">
+            🔗 Test Connection
+          </button>
+          <div id="connResult" style="font-size:11px;margin-bottom:8px"></div>
+        </div>
+
+        <!-- Trade settings -->
+        <div class="form-row two">
+          <div>
+            <div class="input-label">Leverage</div>
+            <select class="input" id="leverage">
+              <option value="1">1×</option><option value="2">2×</option>
+              <option value="3">3×</option><option value="5" selected>5×</option>
+              <option value="10">10×</option><option value="15">15×</option>
+              <option value="20">20×</option>
+            </select>
+          </div>
+          <div>
+            <div class="input-label">Margin</div>
+            <select class="input" id="marginType">
+              <option value="ISOLATED" selected>Isolated</option>
+              <option value="CROSSED">Cross</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row two">
+          <div>
+            <div class="input-label">Size Mode</div>
+            <select class="input" id="sizeMode" onchange="onSizeModeChange()">
+              <option value="capital" selected>💰 Capital</option>
+              <option value="risk">🎯 Risk $</option>
+            </select>
+          </div>
+          <div id="sizeAmountGroup">
+            <div class="input-label" id="sizeAmountLabel">Capital / Trade ($)</div>
+            <input class="input" type="number" id="sizeAmount" value="10" min="1" step="1"/>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Signals section -->
+    <div class="sidebar-section" style="flex:1;overflow:hidden;display:flex;flex-direction:column">
+      <div class="sidebar-section-title" style="display:flex;align-items:center;justify-content:space-between">
+        <span>📡 Live Signals</span>
+        <span id="sigCount" style="font-size:10px;color:#58a6ff;background:rgba(88,166,255,.1);padding:1px 7px;border-radius:10px;font-weight:700"></span>
+      </div>
+      <div id="signalList" style="overflow-y:auto;flex:1">
+        <div class="empty"><div class="empty-icon">📡</div><div class="empty-text">Loading signals…</div></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ── RIGHT CONTENT ── -->
+  <div class="content">
+
+    <!-- Account overview -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">💰 Account Overview</div>
+        <div id="lastUpdate" style="font-size:10px;color:#484f58"></div>
+      </div>
+      <div class="card-body">
+        <div id="paperBanner" class="paper-banner">
+          📝 Paper Mode — trades are simulated. Toggle off in config to trade real.
+        </div>
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:14px">
+          <div>
+            <div style="font-size:11px;color:#8b949e;margin-bottom:4px">Available Balance</div>
+            <div class="balance-big" id="balanceVal">$—</div>
+            <div class="balance-sub" id="balanceSub">Connect to see balance</div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:10px;color:#484f58;margin-bottom:4px">Your IP</div>
+            <div id="ipVal" style="font-size:12px;font-family:monospace;color:#8b949e;background:#0d1117;padding:3px 8px;border-radius:5px;border:1px solid #21262d">—</div>
+            <a href="https://www.binance.com/en/my/settings/api-management" target="_blank"
+               style="font-size:10px;color:#58a6ff;text-decoration:none;margin-top:3px;display:block">Manage API Keys →</a>
+          </div>
+        </div>
+        <div class="stats-grid" id="statsGrid">
+          <div class="stat-card"><div class="stat-val" id="statWins">—</div><div class="stat-label">✅ Wins</div></div>
+          <div class="stat-card"><div class="stat-val" id="statLosses">—</div><div class="stat-label">❌ Losses</div></div>
+          <div class="stat-card"><div class="stat-val" id="statWR">—</div><div class="stat-label">🎯 Win Rate</div></div>
+          <div class="stat-card"><div class="stat-val" id="statPnl">—</div><div class="stat-label">💵 Total P&L</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Open positions -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">📈 Open Positions</div>
+        <div id="posCount" style="font-size:11px;color:#8b949e"></div>
+      </div>
+      <div class="card-body" id="positionsBody">
+        <div class="empty"><div class="empty-icon">📊</div><div class="empty-text">No open positions</div></div>
+      </div>
+    </div>
+
+    <!-- Selected signal → trade panel -->
+    <div class="card" id="tradeCard" style="display:none">
+      <div class="card-header">
+        <div class="card-title">⚡ Execute Trade</div>
+        <button class="btn btn-ghost btn-sm" onclick="clearSelection()">✕ Clear</button>
+      </div>
+      <div class="card-body">
+        <div id="tradePanelBody"></div>
+      </div>
+    </div>
+
+    <!-- Trade history -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">📋 Trade History (Guard)</div>
+        <button class="btn btn-ghost btn-sm" onclick="loadAll()">↺</button>
+      </div>
+      <div class="card-body" id="historyBody">
+        <div class="empty"><div class="empty-icon">📋</div><div class="empty-text">No trades yet</div></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ── TOAST ── -->
+<div id="toast"></div>
+
+<script src="trader.js"></script>
+</body>
+</html>

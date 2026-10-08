@@ -58,10 +58,10 @@ from typing import List, Dict, Optional, Tuple
 
 # ── Parameters ─────────────────────────────────────────────────────────────────
 
-MIN_RR           = 2.3   # raised: filter out marginal R:R setups
-MAX_RR           = 4.0   # NEW: cap R:R — R:R > 4 means TP is unreachable in practice
-MIN_SL_PCT       = 0.003 # NEW: SL must be ≥ 0.3% from entry — avoid noise wicks
-MAX_SL_PCT       = 0.015 # SL can't be > 1.5% from entry — filters noisy wide-stop signals
+MIN_RR           = 2.5   # minimum R:R ratio
+MAX_RR           = 4.0   # cap R:R
+MIN_SL_PCT       = 0.003 # SL must be ≥ 0.3% from entry
+MAX_SL_PCT       = 0.025 # SL max 2.5% — realistic for 15m/30m ATR-based stops
 
 # ── Trailing Stop Parameters ───────────────────────────────────────────────────
 # These are embedded in every signal so the extension UI can display them
@@ -73,22 +73,21 @@ MAX_SL_PCT       = 0.015 # SL can't be > 1.5% from entry — filters noisy wide-
 # Example: entry=100, SL=98 (dist=2), TRAIL_ACTIVATE_R=0.8 → activates at 101.6
 #          TRAIL_DISTANCE_R=0.5 → trail gap = 1.0.  If price peaks at 104:
 #          trailing SL = 104 - 1.0 = 103.0  →  +2.5R locked, not -1R
-TRAIL_ACTIVATE_R  = 1.2    # activate after +1.2R — let winners run before locking in
-TRAIL_DISTANCE_R  = 0.4    # trail 0.4R below peak — tighter lock-in
+TRAIL_ACTIVATE_R  = 1.8    # activate after +1.8R — price must move well in favour first
+TRAIL_DISTANCE_R  = 0.5    # trail 0.5R below peak — gives more room to breathe
 
-# RSI thresholds
-RSI_EXTREME_OS   = 25   # Deeply oversold  → GOLDEN zone (tightened from 28)
-RSI_STRONG_OS    = 30   # Strongly oversold → SILVER zone (tightened from 32)
-RSI_OS           = 33   # Oversold          → NORMAL zone (tightened from 35)
+# RSI thresholds — tightened based on data analysis:
+# RSI 15-25: 57-60% WR ✅  RSI 25-35: 43-47% WR ❌
+# Only enter when RSI is in the high-quality zone (≤ 28)
+RSI_EXTREME_OS   = 22   # Deeply oversold  → GOLDEN zone (was 25) — 60%+ WR
+RSI_STRONG_OS    = 26   # Strongly oversold → SILVER zone (was 30) — 57%+ WR
+RSI_OS           = 28   # Oversold          → entry threshold (was 33) — cuts 25-35 low WR zone
 
-RSI_EXTREME_OB   = 75   # Deeply overbought → GOLDEN zone (tightened from 72)
-RSI_STRONG_OB    = 70   # Strongly overbought → SILVER zone (tightened from 68)
-RSI_OB           = 67   # Overbought          → NORMAL zone (tightened from 65)
+RSI_EXTREME_OB   = 78   # Deeply overbought → GOLDEN zone (was 75)
+RSI_STRONG_OB    = 72   # Strongly overbought → SILVER zone (was 70)
+RSI_OB           = 68   # Overbought          → entry threshold (was 67)
 
-# How many candles back to look for RSI extreme (signal window)
-# CRITICAL FIX: was 5 — caused signals to fire at RSI 42-43 (not oversold).
-# 3 means the extreme must be within the last 3 bars — much tighter, fewer false triggers.
-RSI_LOOKBACK     = 3    # RSI must have touched extreme in last 3 bars (was 5)
+RSI_LOOKBACK     = 3    # RSI must have touched extreme in last 3 bars
 
 # FVG detection
 FVG_LOOKBACK     = 30   # look back N candles for unfilled FVGs
@@ -506,12 +505,12 @@ def _is_bull_flag(highs: np.ndarray, lows: np.ndarray, closes: np.ndarray,
 
 def compute_signals(candles: list, pair: str, timeframe: str,
                     candles_5m: list = None,
-                    mode: str = 'auto') -> list:
+                    mode: str = 'both') -> list:
     """
     RSI Extreme + Reversal Pattern + FVG confluence strategy.
-    mode: 'long'  → LONG signals only  (BTC SuperTrend UP)
-          'short' → SHORT signals only (BTC SuperTrend DOWN)
-          'auto'  → determined by per-pair SuperTrend direction
+    Direction is determined purely by RSI zone (oversold→LONG, overbought→SHORT).
+    SuperTrend gate removed — backtest showed it blocks profitable LONGs.
+    mode param kept for backward compat but ignored (always fires both directions).
     """
     if pair in EXCLUDED: return []
     if len(candles) < 220: return []
@@ -532,6 +531,31 @@ def compute_signals(candles: list, pair: str, timeframe: str,
     obv     = talib.OBV(closes, volumes)
     obv_ema = talib.EMA(obv, timeperiod=10)
 
+    # ── NEW: ADX — trend strength (0-100, >25 = strong trend) ────────────────
+    # High ADX in oversold RSI = strong downtrend, risky for LONG
+    # Low ADX = sideways, RSI reversal more reliable
+    adx      = talib.ADX(highs, lows, closes, timeperiod=14)
+    plus_di  = talib.PLUS_DI(highs, lows, closes, timeperiod=14)
+    minus_di = talib.MINUS_DI(highs, lows, closes, timeperiod=14)
+
+    # ── NEW: Bollinger Bands ──────────────────────────────────────────────────
+    # RSI oversold + price at/below lower BB = extremely high WR entry
+    bb_upper, bb_mid, bb_lower = talib.BBANDS(closes, timeperiod=20,
+                                              nbdevup=2, nbdevdn=2)
+    # BB position: 0 = at lower band, 1 = at upper band
+    bb_width = bb_upper - bb_lower
+    bb_pos   = np.where(bb_width > 0, (closes - bb_lower) / bb_width, 0.5)
+
+    # ── NEW: Volume Delta (buying vs selling pressure) ────────────────────────
+    # Positive delta = more buying, negative = more selling
+    # Approximation: if close > open → buying candle, else selling
+    up_vol   = np.where(closes >= opens, volumes, 0.0)
+    dn_vol   = np.where(closes <  opens, volumes, 0.0)
+    vol_delta_raw = up_vol - dn_vol
+    # Smoothed 3-bar cumulative delta
+    vol_delta = np.cumsum(vol_delta_raw)
+    vol_delta_ema = talib.EMA(vol_delta, timeperiod=3)
+
     # HTF RSI
     tf_steps = {
         '5m':  {'4h': 48, '1d': 288}, '15m': {'4h': 16, '1d': 96},
@@ -543,26 +567,6 @@ def compute_signals(candles: list, pair: str, timeframe: str,
     rsi_4h  = _sampled_rsi(closes, tf_steps['4h'])
     rsi_1d  = _sampled_rsi(closes, tf_steps['1d'])
     ema200_4h = _sampled_ema(closes, tf_steps['4h'], 200)
-
-    # ── SuperTrend (LONG gate) using SAMPLED 4H candles ────────────────────
-    # SuperTrend on the entry TF but sampled to 4H resolution = stable trend.
-    # Avoids whipsaws from 15m ST flipping 10x in 5 days.
-    # direction=1 (4H uptrend) = LONG allowed
-    # direction=-1 (4H downtrend) = LONG blocked
-    step_4h  = tf_steps['4h']
-    # Build 4H-sampled OHLCV arrays
-    h_4h     = np.array([highs [j] for j in range(0, len(highs),  step_4h)], dtype=np.float64)
-    l_4h     = np.array([lows  [j] for j in range(0, len(lows),   step_4h)], dtype=np.float64)
-    c_4h     = np.array([closes[j] for j in range(0, len(closes), step_4h)], dtype=np.float64)
-    st_4h, st_dir_4h = _supertrend(h_4h, l_4h, c_4h, period=10, multiplier=3.0)
-    # Map back to full-length array (forward-fill)
-    st_dir   = np.zeros(len(closes), dtype=np.int8)
-    last_d   = 0
-    si       = 0
-    for idx_c in range(len(closes)):
-        if si < len(st_dir_4h) and idx_c == si * step_4h:
-            last_d = int(st_dir_4h[si]); si += 1
-        st_dir[idx_c] = last_d
 
     # ── TA-Lib candle patterns ─────────────────────────────────────────────────
     pat_hammer    = talib.CDLHAMMER(opens, highs, lows, closes)
@@ -623,19 +627,42 @@ def compute_signals(candles: list, pair: str, timeframe: str,
     obv_bullish = not np.isnan(obv_ema[i]) and obv[i] > obv_ema[i]
     obv_bearish = not np.isnan(obv_ema[i]) and obv[i] < obv_ema[i]
 
+    # ── NEW: ADX values ───────────────────────────────────────────────────────
+    cur_adx      = float(adx[i])      if not np.isnan(adx[i])      else 20.0
+    cur_plus_di  = float(plus_di[i])  if not np.isnan(plus_di[i])  else 20.0
+    cur_minus_di = float(minus_di[i]) if not np.isnan(minus_di[i]) else 20.0
+    strong_trend = cur_adx > 30                    # strong trend — risky for reversal
+    trend_up     = cur_plus_di > cur_minus_di      # bullish DI alignment
+
+    # ── NEW: Bollinger Band values ────────────────────────────────────────────
+    cur_bb_upper = float(bb_upper[i]) if not np.isnan(bb_upper[i]) else close * 1.02
+    cur_bb_lower = float(bb_lower[i]) if not np.isnan(bb_lower[i]) else close * 0.98
+    cur_bb_pos   = float(bb_pos[i])   if not np.isnan(bb_pos[i])   else 0.5
+    at_lower_bb  = cur_bb_pos < 0.15  # price near/below lower Bollinger Band
+    at_upper_bb  = cur_bb_pos > 0.85  # price near/above upper Bollinger Band
+    bb_squeeze   = (cur_bb_upper - cur_bb_lower) / max(close, 1e-10) < 0.04  # tight BB
+
+    # ── NEW: Volume Delta ─────────────────────────────────────────────────────
+    cur_delta     = float(vol_delta_ema[i]) if not np.isnan(vol_delta_ema[i]) else 0.0
+    prev_delta    = float(vol_delta_ema[i-1]) if i > 0 and not np.isnan(vol_delta_ema[i-1]) else 0.0
+    delta_rising  = cur_delta > prev_delta    # buying pressure increasing
+    delta_falling = cur_delta < prev_delta    # selling pressure increasing
+
     signals = []
 
-    for is_sell in [False, True]:   # both directions — mode filter above controls which fires
-        # ── Mode-based direction filter ──────────────────────────────────────
-        # 'long'  → only fire LONGs
-        # 'short' → only fire SHORTs
-        # 'auto'  → use SuperTrend direction per pair
-        if mode == 'long'  and is_sell:  continue
-        if mode == 'short' and not is_sell: continue
-        if mode == 'auto':
-            # Use 4H SuperTrend: UP→LONG only, DOWN→SHORT only
-            if is_sell and st_dir[i] == 1:  continue   # ST uptrend  → no short
-            if not is_sell and st_dir[i] == -1: continue  # ST downtrend → no long
+    for is_sell in [False, True]:
+        # ── BTC Trend Alignment (confidence modifier, NOT a hard block) ───────
+        # BTC trend is used as extra confluence, not a gate.
+        # Fires ALL valid LONG and SHORT signals regardless of BTC direction.
+        # - Aligned with BTC trend  → +8 confidence (extra confirmation)
+        # - Against BTC trend       → -8 confidence (counter-trend warning)
+        # - mode='both' (backtest)  → no adjustment
+        if mode == 'long':
+            btc_aligned = not is_sell   # LONG aligns with bullish BTC
+        elif mode == 'short':
+            btc_aligned = is_sell       # SHORT aligns with bearish BTC
+        else:
+            btc_aligned = True          # backtest: treat all as neutral
 
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         # STEP 1: RSI EXTREME ZONE CHECK
@@ -671,10 +698,38 @@ def compute_signals(candles: list, pair: str, timeframe: str,
             if pair in STRICT_RSI_PAIRS and min_rsi > RSI_STRONG_OS:
                 continue  # DOGE/LINK etc. must reach SILVER zone RSI, not just NORMAL
 
-            # ━━ SUPERTREND TREND FILTER — PRIMARY GATE ━━━━━━━━━━━━━━━━━━━━━
-            # SuperTrend(10,3) must be in UPTREND (direction=1) to allow LONG.
-            if st_dir[i] != 1:
-                continue   # SuperTrend DOWNTREND — skip LONG
+            # ━━ FIX 1: Raise 5m minimum RSI threshold ━━━━━━━━━━━━━━━━━━━━━━
+            if timeframe == '5m' and min_rsi > RSI_STRONG_OS:  # RSI_STRONG_OS = 30
+                continue   # 5m LONG only fires when RSI touched ≤ 30
+
+            # ━━ FIX 2: Block LONGs when Full Bear EMA stack ━━━━━━━━━━━━━━━━
+            e7_val  = talib.EMA(closes, timeperiod=7)[i]
+            e21_val = ema21[i]
+            if not np.isnan(e7_val) and not np.isnan(e21_val):
+                if e7_val < e21_val:
+                    if rsi_tier != 'GOLDEN':
+                        continue   # Full bear stack + mild oversold = skip LONG
+
+            # ━━ EMA STRUCTURE GATE — price must be above EMA100 and EMA200 ━━
+            # Only enter LONG when not in a deep structural downtrend.
+            # EMA200 is often support — allow LONGs near/at EMA200 (that's the bounce point).
+            # Only block if price is significantly below key EMAs.
+            e100_arr = talib.EMA(closes, timeperiod=100)
+            e100_val = e100_arr[i] if not np.isnan(e100_arr[i]) else np.nan
+            e200_val = ema200[i]   if not np.isnan(ema200[i])   else np.nan
+
+            # Block if price is more than 3% below EMA100 (deep downtrend, not just a dip)
+            if not np.isnan(e100_val) and close < e100_val * 0.97: continue
+            # Allow LONGs at/near EMA200 (it's support) — only block if far below (>5%)
+            if not np.isnan(e200_val) and close < e200_val * 0.95: continue
+
+            # EMA9/25 confirmation — only require for 4h/6h (higher TF)
+            # For 15m/30m a pullback below EMA9/25 with oversold RSI is fine
+            if timeframe in ('4h', '6h'):
+                e9_val  = talib.EMA(closes, timeperiod=9)[i]
+                e25_val = talib.EMA(closes, timeperiod=25)[i]
+                if not np.isnan(e9_val)  and close < e9_val:  continue
+                if not np.isnan(e25_val) and close < e25_val: continue
 
             # ━━ 5M CONFIRMATION (15m only, RSI 33-45 zone) ━━━━━━━━━━━━━━━━
             # Apply 5m EMA9/25 cross filter only for SHALLOW oversold (33-45).
@@ -702,9 +757,8 @@ def compute_signals(candles: list, pair: str, timeframe: str,
                 # RSI < 33 (deep oversold): allow without 5m confirmation
 
         else:
-            # ━━ SHORT STRATEGY — fires only when mode='short' or mode='auto' + ST DOWN ━
-            # Same quality filters as LONG but for overbought conditions.
-            # Requires: RSI overbought + bearish pattern + SuperTrend DOWN confirmed
+            # ━━ SHORT STRATEGY ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # RSI overbought + bearish pattern. Direction purely from RSI zone.
 
             # RSI must be overbought in recent bars
             rsi_extreme_recent = any(
@@ -740,19 +794,35 @@ def compute_signals(candles: list, pair: str, timeframe: str,
                 if rsi_rising and not peaked_recently:
                     continue
 
-            # SuperTrend must be DOWNTREND for SHORT (hard gate)
-            if st_dir[i] != -1:
-                continue   # ST uptrend — no short
-
-            # Price drop confirmation: dropped >1% from 4-bar high
-            if i >= 4:
-                high_4 = max(highs[i-4:i])
-                if (high_4 - close) / high_4 < 0.010:
-                    continue
-
-            # No shorting extreme parabolic (>8% above EMA200)
-            if not np.isnan(e200) and e200 > 0 and close > e200 * 1.08:
+            # No shorting extreme parabolic (>15% above EMA200) — relaxed from 8%
+            # 8% was too tight — blocked valid SHORT setups
+            if not np.isnan(e200) and e200 > 0 and close > e200 * 1.15:
                 continue
+
+            # ━━ FIX A: Block SHORTs on Full Bull EMA stack ━━━━━━━━━━━━━━━━
+            # Data: all 4 losses today were SHORT into Full Bull 7>21>50>100>200
+            # Strong uptrend — RSI can stay overbought for many candles.
+            # Only allow SHORTs when at least EMA7 has crossed below EMA21
+            # (momentum starting to crack) or price is parabolic (>10% above EMA50).
+            e7_s   = talib.EMA(closes, timeperiod=7)[i]
+            e21_s  = ema21[i]
+            e50_s  = ema50[i]
+            e100_s = talib.EMA(closes, timeperiod=100)[i]
+            full_bull = (not any(np.isnan([e7_s, e21_s, e50_s, e100_s, e200]))
+                         and e7_s > e21_s > e50_s > e100_s > e200)
+            if full_bull:
+                # Allow only if price is parabolic (extended far above EMA50)
+                # OR if it's a 4h/6h signal (higher TF reversals more reliable)
+                parabolic = close > e50_s * 1.10
+                if not parabolic and timeframe not in ('4h', '6h'):
+                    continue   # SHORT into Full Bull EMA on small TF — skip
+
+            # ━━ FIX B: Require 4H RSI >= 68 for SHORTs ━━━━━━━━━━━━━━━━━━━━
+            # All 4 losses today had 4H RSI 65-67 — not truly overbought on HTF.
+            # Without HTF confirmation the move just keeps going up.
+            # Raised from 65 → 68 to require genuine HTF overbought.
+            if not np.isnan(r_4h) and r_4h < 68:
+                continue   # 4H RSI not overbought enough — SHORT is premature
 
             htf_os = (not np.isnan(r_4h) and r_4h >= RSI_OB - 5) or \
                      (not np.isnan(r_1d) and r_1d >= RSI_OB - 8)
@@ -952,6 +1022,34 @@ def compute_signals(candles: list, pair: str, timeframe: str,
             elif is_sell and r_1d > 55:
                 structure_score += 3; structure_labels.append(f"Daily RSI {r_1d:.0f} (high)")
 
+        # ── NEW: Bollinger Band confirmation ──────────────────────────────────
+        if not is_sell and at_lower_bb:
+            structure_score += 8; structure_labels.append("📉 Price at Lower Bollinger Band ✓")
+        elif is_sell and at_upper_bb:
+            structure_score += 8; structure_labels.append("📈 Price at Upper Bollinger Band ✓")
+        if bb_squeeze:
+            structure_score += 3; structure_labels.append("BB Squeeze — volatility breakout imminent")
+
+        # ── NEW: ADX trend strength ───────────────────────────────────────────
+        if not is_sell:
+            if not strong_trend:
+                # Low ADX = sideways = RSI reversals more reliable
+                structure_score += 5; structure_labels.append(f"ADX {cur_adx:.0f} (sideways → reversal favored)")
+            elif trend_up:
+                # Strong trend but in our direction
+                structure_score += 3; structure_labels.append(f"ADX {cur_adx:.0f} (strong uptrend ✓)")
+        else:
+            if not strong_trend:
+                structure_score += 5; structure_labels.append(f"ADX {cur_adx:.0f} (sideways → reversal favored)")
+            elif not trend_up:
+                structure_score += 3; structure_labels.append(f"ADX {cur_adx:.0f} (strong downtrend ✓)")
+
+        # ── NEW: Volume Delta ─────────────────────────────────────────────────
+        if not is_sell and delta_rising:
+            structure_score += 5; structure_labels.append("📊 Volume Delta rising (buying pressure ✓)")
+        elif is_sell and delta_falling:
+            structure_score += 5; structure_labels.append("📊 Volume Delta falling (selling pressure ✓)")
+
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         # STEP 5: RISK MANAGEMENT
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1051,6 +1149,16 @@ def compute_signals(candles: list, pair: str, timeframe: str,
         if tp_from_sr:
             score += 4; reasons.append("TP at S/R level ✓")
 
+        # ── BTC Trend Alignment — confidence modifier ─────────────────────────
+        # Aligned = extra confirmation → boost. Counter-trend = warning → penalty.
+        if mode != 'both':
+            if btc_aligned:
+                score += 8
+                reasons.append("✅ BTC trend aligned")
+            else:
+                score -= 8
+                reasons.append("⚠️ Counter-trend (BTC disagrees)")
+
         confidence = min(int(score), 100)
 
         # EMA stack label
@@ -1071,6 +1179,7 @@ def compute_signals(candles: list, pair: str, timeframe: str,
             'type':          'SHORT' if is_sell else 'LONG',
             'tier':          tier,
             'confidence':    confidence,
+            'btc_aligned':   btc_aligned,
             'reasons':       reasons,
             'entry':         float(round(close, 8)),
             'stopLoss':      float(round(sl,    8)),
@@ -1090,12 +1199,23 @@ def compute_signals(candles: list, pair: str, timeframe: str,
                 'rsi_1d':      float(round(r_1d, 2)) if not np.isnan(r_1d) else None,
                 'emaStack':    stack_lbl(e7, e21, e50, e100, e200),
                 'macdCross':   bool(macd_flip),
-                'patterns':    patterns_found,          # list of pattern name strings
-                'fvg':         fvg_label,               # FVG description string or None
+                'patterns':    patterns_found,
+                'fvg':         fvg_label,
                 'nearLevel':   near_sr,
                 'patternScore':pattern_score,
                 'fvgScore':    fvg_score,
                 'structScore': structure_score,
+                # ── NEW indicators ────────────────────────────────────────────
+                'adx':         float(round(cur_adx, 1)),
+                'adx_strong':  bool(strong_trend),
+                'bb_pos':      float(round(cur_bb_pos, 3)),
+                'at_lower_bb': bool(at_lower_bb),
+                'at_upper_bb': bool(at_upper_bb),
+                'bb_squeeze':  bool(bb_squeeze),
+                'vol_delta_rising':  bool(delta_rising),
+                'vol_delta_falling': bool(delta_falling),
+                'btc_aligned':       btc_aligned,
+                'btc_mode':          mode,
             },
         })
 

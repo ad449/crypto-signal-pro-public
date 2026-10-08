@@ -15,6 +15,48 @@ interface UrgentSignal extends Signal {
   detectedAt: number;
 }
 
+// ── Sound player — runs in popup DOM context (background can't play audio) ────
+function playSignalSound(type: 'long' | 'short' | 'urgent'): void {
+  try {
+    // ── Voice announcement via Web Speech API ────────────────────────────────
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel(); // stop any current speech
+      const msg = new SpeechSynthesisUtterance(
+        type === 'urgent' ? 'Urgent! Alert! Signal found!' :
+        type === 'long'   ? 'Alert. Buy signal found.' :
+                            'Alert. Sell signal found.'
+      );
+      msg.rate   = type === 'urgent' ? 1.3 : 1.0;
+      msg.pitch  = type === 'long'   ? 1.2 : 0.8;
+      msg.volume = 1.0;
+      window.speechSynthesis.speak(msg);
+    }
+
+    // ── Also play a tone for extra alert ─────────────────────────────────────
+    const ctx = new AudioContext();
+    const playTone = (freq: number, start: number, dur: number, vol = 0.35) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.frequency.value = freq; osc.type = 'sine';
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(vol, start + 0.02);
+      gain.gain.linearRampToValueAtTime(0, start + dur);
+      osc.start(start); osc.stop(start + dur + 0.05);
+    };
+    const t = ctx.currentTime;
+    if (type === 'urgent') {
+      playTone(880, t+0.00, 0.12, 0.5); playTone(660, t+0.15, 0.12, 0.5);
+      playTone(880, t+0.30, 0.12, 0.5); playTone(660, t+0.45, 0.12, 0.5);
+    } else if (type === 'long') {
+      playTone(523, t+0.00, 0.12); playTone(659, t+0.15, 0.12); playTone(784, t+0.30, 0.2);
+    } else {
+      playTone(784, t+0.00, 0.12); playTone(659, t+0.15, 0.12); playTone(523, t+0.30, 0.2);
+    }
+    setTimeout(() => ctx.close(), 1500);
+  } catch { /* ignore */ }
+}
+
 const App: React.FC = () => {
   const [view, setView] = useState<View>('signals');
   const [signals, setSignals] = useState<Signal[]>([]);
@@ -24,6 +66,7 @@ const App: React.FC = () => {
   const [wsActive, setWsActive] = useState(true);
   const [engineStatus, setEngineStatus] = useState<EngineStatus>('offline');
   const [urgentSignal, setUrgentSignal] = useState<UrgentSignal | null>(null);
+  const [enginePairsMonitored, setEnginePairsMonitored] = useState<number>(0);
 
   // Load signals and check for pending signal from notification click
   useEffect(() => {
@@ -61,6 +104,22 @@ const App: React.FC = () => {
     init();
   }, []);
 
+  // ── Poll for pending sounds (background stores, popup plays) ─────────────
+  useEffect(() => {
+    const checkSound = async () => {
+      try {
+        const d = await browser.storage.local.get('pendingSound') as any;
+        const ps = d.pendingSound;
+        if (ps && Date.now() - ps.ts < 10000) {  // only play if <10s old
+          await browser.storage.local.remove('pendingSound');
+          playSignalSound(ps.type as 'long' | 'short' | 'urgent');
+        }
+      } catch { /* ignore */ }
+    };
+    const t = setInterval(checkSound, 1000);
+    return () => clearInterval(t);
+  }, []);
+
   // Refresh signals + engine status periodically
   useEffect(() => {
     const interval = setInterval(async () => {
@@ -78,6 +137,9 @@ const App: React.FC = () => {
             setEngineStatus('bootstrapping');
           } else {
             setEngineStatus('online');
+          }
+          if (statusResp.pairsMonitored) {
+            setEnginePairsMonitored(statusResp.pairsMonitored);
           }
           // Urgent signal banner
           if (statusResp.urgentSignal) {
@@ -111,6 +173,12 @@ const App: React.FC = () => {
 
   const handleOpenDashboard = useCallback(async () => {
     await browser.tabs.create({ url: 'http://127.0.0.1:8732/dashboard' });
+  }, []);
+
+  const handleTestSound = useCallback(() => {
+    playSignalSound('long');
+    setTimeout(() => playSignalSound('short'), 1000);
+    setTimeout(() => playSignalSound('urgent'), 2200);
   }, []);
 
   const handleSelectSignal = useCallback((signal: Signal) => {
@@ -175,6 +243,14 @@ const App: React.FC = () => {
           )}
           <button
             className="header__btn"
+            onClick={handleTestSound}
+            title="Test sound alerts"
+            style={{ color: '#d29922', borderColor: 'rgba(210,153,34,0.3)' }}
+          >
+            🔊
+          </button>
+          <button
+            className="header__btn"
             onClick={handleOpenPerformance}
             title="Performance Dashboard"
             style={{ color: '#ffd700', borderColor: 'rgba(255,215,0,0.3)' }}
@@ -191,6 +267,14 @@ const App: React.FC = () => {
           </button>
           <button
             className="header__btn"
+            onClick={async () => { await browser.tabs.create({ url: browser.runtime.getURL('trader.html') }); }}
+            title="Trader Dashboard"
+            style={{ color: '#3fb950', borderColor: 'rgba(63,185,80,0.3)' }}
+          >
+            💹
+          </button>
+          <button
+            className="header__btn"
             onClick={() => setView(view === 'settings' ? 'signals' : 'settings')}
           >
             {view === 'settings' ? '← Back' : '⚙'}
@@ -198,7 +282,7 @@ const App: React.FC = () => {
           <div
             className={`header__status${wsActive ? '' : ' header__status--error'}`}
             title={
-              engineStatus === 'online'        ? 'Engine online — scanning 140 pairs' :
+              engineStatus === 'online'        ? `Engine online — scanning ${enginePairsMonitored > 0 ? enginePairsMonitored : '…'} pairs` :
               engineStatus === 'bootstrapping' ? 'Engine warming up…'                 :
                                                  'Engine offline'
             }

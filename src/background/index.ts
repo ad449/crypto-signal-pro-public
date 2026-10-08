@@ -192,6 +192,13 @@ const CANDLE_SECS: Record<Timeframe, number> = {
   '1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'6h':21600,'1d':86400,
 };
 
+// ── Sound alerts ─────────────────────────────────────────────────────────────
+// Background scripts can't play audio — store pending sound in storage,
+// popup picks it up and plays via Web Audio API
+function requestSound(type: 'long' | 'short' | 'urgent'): void {
+  browser.storage.local.set({ pendingSound: { type, ts: Date.now() } }).catch(() => {});
+}
+
 function emitSignal(sig: Signal): void {
   const dup = recentSignals.some(s =>
     s.pair === sig.pair && s.timeframe === sig.timeframe &&
@@ -223,6 +230,13 @@ function emitSignal(sig: Signal): void {
   }
 
   if (settings.notificationsEnabled) {
+    // ── Request sound alert (played by popup) ─────────────────────────────
+    if (settings.soundEnabled !== false) {
+      if (isUrgent) requestSound('urgent');
+      else if (sig.type === 'LONG')  requestSound('long');
+      else                           requestSound('short');
+    }
+
     const id = `sig_${sig.id}`;
     notifMap.set(id, sig);
 
@@ -644,6 +658,7 @@ function calcStats(outcomes: SignalOutcome[]): PerformanceStats {
 const PYTHON_ENGINE_URL = 'http://localhost:8732';
 let pythonEngineAvailable = false;
 let engineBootstrapping   = false;
+let enginePairsMonitored  = 0;   // live count from /health endpoint
 let pythonPollTimer: ReturnType<typeof setTimeout> | null = null;
 let lastPythonSignalIds = new Set<string>();
 
@@ -654,11 +669,13 @@ async function checkPythonEngine(): Promise<boolean> {
     const resp = await fetch(`${PYTHON_ENGINE_URL}/health`, { signal: ctrl.signal });
     clearTimeout(timer);
     if (!resp.ok) return false;
-    const data = await resp.json() as { status: string; bootstrapping?: boolean };
-    engineBootstrapping = data.bootstrapping === true;
+    const data = await resp.json() as { status: string; bootstrapping?: boolean; pairs_monitored?: number };
+    engineBootstrapping  = data.bootstrapping === true;
+    enginePairsMonitored = data.pairs_monitored ?? 0;
     return true;
   } catch {
-    engineBootstrapping = false;
+    engineBootstrapping  = false;
+    enginePairsMonitored = 0;
     return false;
   }
 }
@@ -676,7 +693,8 @@ async function fetchPythonSignals(): Promise<void> {
     for (const sig of newSignals) {
       // Only emit signals we haven't seen before
       if (lastPythonSignalIds.has(sig.id)) continue;
-      if (sig.confidence < settings.confidenceThreshold) continue;
+      // Don't pre-filter by confidence — engine already applies its own threshold.
+      // Let the popup display all signals the engine decided to emit.
       lastPythonSignalIds.add(sig.id);
       // Keep set bounded
       if (lastPythonSignalIds.size > 200) {
@@ -920,6 +938,7 @@ browser.runtime.onMessage.addListener(
             wsState: ws?.readyState ?? -1,
             pairs: settings.activePairs.length,
             timeframes: settings.activeTimeframes.length,
+            pairsMonitored: enginePairsMonitored,
             urgentSignal: fresh ? us : null,
           });
         }).catch(() => {
@@ -929,6 +948,7 @@ browser.runtime.onMessage.addListener(
             wsState: ws?.readyState ?? -1,
             pairs: settings.activePairs.length,
             timeframes: settings.activeTimeframes.length,
+            pairsMonitored: enginePairsMonitored,
             urgentSignal: null,
           });
         });

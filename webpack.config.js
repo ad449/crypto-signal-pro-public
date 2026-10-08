@@ -110,6 +110,8 @@ const popupConfig = {
     new CopyWebpackPlugin({
       patterns: [
         { from: path.join(src, 'dashboard.html'), to: path.join(dist, 'dashboard.html') },
+        { from: path.join(src, 'trader.html'),    to: path.join(dist, 'trader.html')    },
+        { from: path.join(src, 'trader.js'),      to: path.join(dist, 'trader.js')      },
       ],
     }),
   ],

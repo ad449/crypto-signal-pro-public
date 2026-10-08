@@ -1,4 +1,4 @@
-"""
+ """
 guard.py — Position Guard Bot
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -83,7 +83,7 @@ HDR         = {"X-MBX-APIKEY": API_KEY}
 # Default SL/TP/Trail if no signal found (ATR-based fallback)
 DEFAULT_SL_PCT      = 0.008   # 0.8%
 DEFAULT_TP_RR       = 2.3     # 2.3× SL
-DEFAULT_TRAIL_R     = 0.8     # trail activates at +0.8R
+DEFAULT_TRAIL_R     = 1.8     # trail activates at +1.8R — price must move well in favour
 DEFAULT_TRAIL_GAP_R = 0.5     # trail follows 0.5R below peak
 
 # ── Signed request helpers ─────────────────────────────────────────────────────
@@ -474,6 +474,79 @@ def run_guard():
         except Exception as e:
             log.error(f"Guard loop error: {e}")
             time.sleep(10)
+
+
+# ── Public API — callable from main.py via import ─────────────────────────────
+
+def register_position_direct(pos: dict, levels: dict):
+    """
+    Called immediately after a trade is placed by /auto-trade.
+    Bypasses the 15-second position scan — starts guarding right away.
+
+    pos    = { symbol, side, qty, entry, mark, pnl, leverage, margin_type, opened_at }
+    levels = { sl, tp, trail_act, trail_gap, source }
+    """
+    sym = pos["symbol"]
+
+    # Don't double-register
+    if sym in active_guards and not active_guards[sym].closed:
+        log.info(f"[{sym}] Guard already active — skipping duplicate registration")
+        return
+
+    # Validate levels
+    if not levels.get("sl") or not levels.get("tp"):
+        log.warning(f"[{sym}] register_position_direct: missing sl/tp — using defaults")
+        levels = build_levels(pos, None)
+
+    log.info(
+        f"[{sym}] Direct registration | {pos['side']} {pos['qty']} @ ${pos['entry']:.6g} | "
+        f"SL=${levels['sl']:.6g}  TP=${levels['tp']:.6g}  "
+        f"Trail@${levels.get('trail_act',0):.6g} | {levels.get('source','auto-trade')}"
+    )
+
+    guard = PositionGuard(pos, levels)
+    guard.start()
+    active_guards[sym] = guard
+
+
+def stop_guard_for(symbol: str):
+    """Stop the guard thread for a specific symbol (called after manual close)."""
+    if symbol in active_guards:
+        active_guards[symbol].stop()
+        del active_guards[symbol]
+        log.info(f"[{symbol}] Guard stopped (manual close)")
+
+
+def get_guard_status() -> dict:
+    """
+    Returns current state of all active guards.
+    Called by /guard-status endpoint in main.py.
+    """
+    running = []
+    for sym, g in list(active_guards.items()):
+        if g.closed:
+            continue
+        mark = get_mark_price(sym) or g.entry
+        pnl  = (mark - g.entry) * g.qty if g.is_long else (g.entry - mark) * g.qty
+        running.append({
+            "symbol":        sym,
+            "side":          g.side,
+            "qty":           g.qty,
+            "entry":         g.entry,
+            "mark":          mark,
+            "pnl":           round(pnl, 4),
+            "sl":            g.sl,
+            "tp":            g.tp,
+            "trail_act":     g.trail_act,
+            "trail_sl":      round(g.trail_sl, 8),
+            "trail_active":  g.trail_active,
+            "peak":          round(g.peak, 8),
+        })
+    return {
+        "running":  len(running) > 0,
+        "guards":   running,
+        "count":    len(running),
+    }
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────

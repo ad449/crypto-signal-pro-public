@@ -79,8 +79,70 @@ def init_db():
     conn.close()
 
 
-def save_signal(sig: dict):
+def cleanup_duplicates() -> int:
+    """
+    Remove duplicate PENDING signals — keep only the highest-confidence one
+    per (pair, timeframe, type). Also removes test signals.
+    Returns number of rows deleted.
+    """
     conn = get_conn()
+    conn.execute("DELETE FROM signals WHERE reasons LIKE '%TEST%'")
+    conn.execute("""
+        DELETE FROM signals
+        WHERE status = 'PENDING'
+          AND id NOT IN (
+            SELECT id FROM (
+              SELECT id,
+                ROW_NUMBER() OVER (
+                  PARTITION BY pair, timeframe, type
+                  ORDER BY confidence DESC, timestamp DESC
+                ) AS rn
+              FROM signals
+              WHERE status = 'PENDING'
+            ) sub
+            WHERE rn = 1
+          )
+    """)
+    deleted = conn.total_changes
+    conn.commit()
+    conn.close()
+    return deleted
+
+
+def save_signal(sig: dict):
+    """
+    Save a signal, but first check for duplicates by (pair, timeframe, type, candle_time).
+    A duplicate = same pair + TF + direction that was already saved within 5 candle periods.
+    This prevents the same signal firing multiple times from repeated analysis calls.
+    """
+    conn = get_conn()
+
+    tf_secs = {
+        '1m': 60, '5m': 300, '15m': 900, '30m': 1800,
+        '1h': 3600, '4h': 14400, '6h': 21600, '1d': 86400,
+    }.get(sig.get('timeframe', '1h'), 3600)
+
+    # Check if an identical or near-duplicate signal already exists
+    # "near-duplicate" = same pair + TF + type with candle_time within 5 candle periods
+    window = 5 * tf_secs
+    existing = conn.execute("""
+        SELECT id FROM signals
+        WHERE pair = ? AND timeframe = ? AND type = ?
+          AND status = 'PENDING'
+          AND ABS(candle_time - ?) < ?
+        LIMIT 1
+    """, (
+        sig['pair'],
+        sig['timeframe'],
+        sig['type'],
+        sig['candleTime'],
+        window,
+    )).fetchone()
+
+    if existing:
+        conn.close()
+        return  # duplicate — skip silently
+
     conn.execute("""
         INSERT OR REPLACE INTO signals
         (id, pair, timeframe, type, tier, confidence,
@@ -99,8 +161,8 @@ def save_signal(sig: dict):
         sig['stopLoss'],
         sig['takeProfit'],
         sig['riskReward'],
-        sig.get('trailActivate'),    # price level where trailing activates
-        sig.get('trailDistance'),    # trailing gap in price units
+        sig.get('trailActivate'),
+        sig.get('trailDistance'),
         json.dumps(sig['reasons']),
         json.dumps(sig['indicators']),
         sig['timestamp'],
@@ -117,7 +179,7 @@ def get_recent_signals(limit: int = 50) -> list:
     rows = conn.execute(
         "SELECT * FROM signals "
         "WHERE (source IS NULL OR source != 'test') "
-        "AND confidence >= 70 "
+        "AND confidence >= 65 "
         "ORDER BY timestamp DESC LIMIT ?", (limit,)
     ).fetchall()
     conn.close()
@@ -151,7 +213,7 @@ def get_performance_stats() -> dict:
     rows = conn.execute(
         "SELECT * FROM signals WHERE status IN ('WIN','LOSS','EXPIRED') "
         "AND (source IS NULL OR source != 'test') "
-        "AND confidence >= 70 "
+        "AND confidence >= 65 "
         "ORDER BY timestamp DESC"
     ).fetchall()
 
@@ -159,7 +221,7 @@ def get_performance_stats() -> dict:
     pending_rows = conn.execute(
         "SELECT * FROM signals WHERE status = 'PENDING' "
         "AND (source IS NULL OR source != 'test') "
-        "AND confidence >= 70 "
+        "AND confidence >= 65 "
         "ORDER BY timestamp DESC"
     ).fetchall()
     conn.close()

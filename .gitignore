@@ -24,6 +24,10 @@ python-engine/engine.log
 # Python cache
 python-engine/__pycache__/
 
+# ML model binary (trained locally, too large for git)
+python-engine/ml_model.pkl
+python-engine/ml_ema_pullback.pkl
+
 # Release binaries
 update-server/releases/
 
@@ -31,12 +35,26 @@ update-server/releases/
 *.key
 *.pem
 secrets.*
+apikey.txt
 
 # Large files / installers
 *.deb
 *.rpm
 *.exe
 
-# Bot config with real API keys — use bot_config.example.json instead
-# python-engine/bot_config.json  ← commented so it IS committed (keys are empty by default)
-apikey.txt
+# Backtest scripts (dev-only, not needed in prod)
+python-engine/backtest_*.py
+python-engine/scan_now.py
+
+# Experimental / rejected strategies
+python-engine/strategy_ema_cross.py
+python-engine/strategy_hybrid_gate.py
+python-engine/strategy_liquidity_sweep.py
+python-engine/strategy_rsi_momentum_6h.py
+python-engine/strategy_15m_trio.py
+
+# Backtest results JSON
+python-engine/backtest_*.json
+
+# Node
+node_modules

@@ -1,24 +1,27 @@
 {
-  "_comment": "Crypto Signal Pro — Auto Trading Bot Config",
-  "_note":    "paper_mode=true = no real orders | false = LIVE TRADING",
+  "_comment": "Crypto Signal Pro \u2014 Auto Trading Bot Config",
+  "_note": "paper_mode=true = no real orders | false = LIVE TRADING",
   "binance": {
-    "api_key":    "YOUR_BINANCE_API_KEY_HERE",
-    "api_secret": "YOUR_BINANCE_API_SECRET_HERE",
-    "testnet":    false
+    "api_key": "akfbinn23p0RuYPjjqFbw10JL8RdwIveUrMcDeOervpPLP8J7qx0yB9ZBeMTqLiy",
+    "api_secret": "o6bJr0jSjVJoYfHatAfRNBeiq1Po9HUzTkDvY6ZFvZpMrk1zw453d87cRu0P9vna",
+    "testnet": false
   },
   "plan": {
-    "capital":          65.0,
-    "risk_pct":         0.02,
-    "leverage":         5,
-    "margin_type":      "ISOLATED",
-    "min_confidence":   75,
-    "min_tiers":        ["SILVER", "GOLDEN"],
-    "max_trades_day":   5,
-    "max_daily_loss":   2.0,
-    "cooldown_hours":   4,
-    "trade_24_7":       true,
+    "capital": 65.0,
+    "risk_pct": 0.02,
+    "leverage": 5,
+    "margin_type": "ISOLATED",
+    "min_confidence": 75,
+    "min_tiers": [
+      "SILVER",
+      "GOLDEN"
+    ],
+    "max_trades_day": 5,
+    "max_daily_loss": 2.0,
+    "cooldown_hours": 4,
+    "trade_24_7": true,
     "_sizing_note": "2% risk | 5x leverage | $10/trade | max $2 daily loss"
   },
-  "paper_mode":   true,
-  "log_file":     "bot_trades.log"
+  "paper_mode": true,
+  "log_file": "bot_trades.log"
 }

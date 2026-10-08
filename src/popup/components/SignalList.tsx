@@ -24,18 +24,51 @@ const SignalList: React.FC<Props> = ({ signals, onSelectSignal, onApplyToTV, eng
       engineStatus === 'offline'
         ? 'Backend engine is not running.\nRun: sudo systemctl start crypto-signal-engine'
         : engineStatus === 'bootstrapping'
-        ? 'Loading 140 pairs × 4 timeframes from Binance.\nThis takes ~90 seconds after startup.'
+        ? 'Loading pairs × 5 timeframes from Binance.\nThis takes ~3 minutes after startup.'
         : 'Monitoring live markets across multiple timeframes.\nYou\'ll be notified when a high-confidence signal appears.';
 
     return (
       <div className="signal-list signal-list--empty">
         <div className="signal-list--empty-icon">{icon}</div>
-        <div className="signal-list--empty-text" style={{ fontWeight: 600, marginBottom: 6 }}>
+        <div className="signal-list--empty-text" style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
           {title}
         </div>
-        <div className="signal-list--empty-text" style={{ fontSize: 12, whiteSpace: 'pre-line' }}>
+        <div className="signal-list--empty-text" style={{ fontSize: 11, whiteSpace: 'pre-line', lineHeight: 1.7 }}>
           {body}
         </div>
+        {engineStatus === 'online' && (
+          <div style={{
+            marginTop: 16,
+            padding: '10px 16px',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderRadius: 10,
+            width: '100%',
+            maxWidth: 280,
+          }}>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 8, textAlign: 'center', textTransform: 'uppercase', letterSpacing: '0.6px', fontWeight: 600 }}>
+              Active Strategies
+            </div>
+            {[
+              { icon: '🔁', name: 'RSI Reversal',    desc: 'RSI ≤ 28 extreme oversold' },
+              { icon: '📈', name: 'EMA Pullback',     desc: '1h/4h/6h bull trend dips' },
+              { icon: '🕯️', name: 'Candle Reversal', desc: '4h/6h pattern + oversold' },
+              { icon: '📐', name: 'Pattern Engine',   desc: 'Flags, triangles, H&S' },
+            ].map(s => (
+              <div key={s.name} style={{
+                display: 'flex', alignItems: 'center', gap: 8,
+                padding: '5px 0',
+                borderBottom: '1px solid var(--border-subtle)',
+              }}>
+                <span style={{ fontSize: 13 }}>{s.icon}</span>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>{s.name}</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{s.desc}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }

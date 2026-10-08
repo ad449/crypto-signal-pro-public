@@ -52,7 +52,7 @@ export const DEFAULT_PAIRS: CryptoPair[] = [
   'ADAUSDT','AVAXUSDT','DOTUSDT','MATICUSDT','LINKUSDT',
 ];
 
-export const DEFAULT_TIMEFRAMES: Timeframe[] = ['15m','30m','4h','6h'];
+export const DEFAULT_TIMEFRAMES: Timeframe[] = ['15m','30m','1h','4h','6h'];
 
 // ─── Signal Tier ─────────────────────────────────────────────────────────────
 /**

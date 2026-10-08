@@ -16,268 +16,519 @@ function fmtTime(ts: number): string {
 }
 function fmtAge(ts: number): string {
   const diff = Date.now() - ts;
-  if (diff < 3600000) return Math.floor(diff/60000) + "m ago";
-  if (diff < 86400000) return Math.floor(diff/3600000) + "h ago";
-  return Math.floor(diff/86400000) + "d ago";
+  if (diff < 3_600_000)  return Math.floor(diff / 60_000) + "m ago";
+  if (diff < 86_400_000) return Math.floor(diff / 3_600_000) + "h ago";
+  return Math.floor(diff / 86_400_000) + "d ago";
 }
 function winRateColor(wr: number): string {
-  if (wr >= 65) return "#26a69a";
-  if (wr >= 50) return "#ff9800";
-  return "#ef5350";
+  if (wr >= 65) return "#3fb950";
+  if (wr >= 50) return "#d29922";
+  return "#f85149";
 }
-function statusBadge(s: OutcomeStatus): React.ReactElement {
-  const cfg: Record<OutcomeStatus, { label: string; bg: string; color: string }> = {
-    WIN:     { label: "✅ WIN",     bg: "rgba(38,166,154,0.15)", color: "#26a69a" },
-    LOSS:    { label: "❌ LOSS",    bg: "rgba(239,83,80,0.15)",  color: "#ef5350" },
-    PENDING: { label: "⏳ PENDING", bg: "rgba(88,166,255,0.12)", color: "#58a6ff" },
-    EXPIRED: { label: "⏱ EXPIRED", bg: "rgba(72,79,88,0.3)",    color: "#8b949e" },
+function winRateGradient(wr: number): string {
+  if (wr >= 65) return "linear-gradient(135deg,#0d2a12,#12382a)";
+  if (wr >= 50) return "linear-gradient(135deg,#1f1a06,#2a2006)";
+  return "linear-gradient(135deg,#1f0808,#2a0a0a)";
+}
+
+// ─── Global CSS injected once ─────────────────────────────────────────────────
+
+const GLOBAL_CSS = `
+  @keyframes spin    { to { transform: rotate(360deg); } }
+  @keyframes fadeIn  { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+  @keyframes pulse   { 0%,100%{opacity:1} 50%{opacity:.5} }
+  @keyframes shimmer {
+    0%   { background-position: -400px 0; }
+    100% { background-position:  400px 0; }
+  }
+
+  .perf-card {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    transition: border-color .2s, transform .15s;
+    animation: fadeIn .3s ease both;
+  }
+  .perf-card:hover { border-color: #484f58; transform: translateY(-1px); }
+
+  .perf-tab-btn {
+    padding: 7px 20px; border-radius: 7px; border: none;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .perf-tab-btn.active  { background:#21262d; color:#e6edf3; }
+  .perf-tab-btn.inactive{ background:transparent; color:#8b949e; }
+  .perf-tab-btn.inactive:hover { color:#c9d1d9; }
+
+  .perf-filter-btn {
+    padding: 5px 13px; border-radius: 20px; font-size: 12px;
+    font-weight: 600; cursor: pointer; transition: all .15s; border: 1.5px solid;
+  }
+
+  .history-row { cursor:pointer; transition:background .12s; }
+  .history-row:hover td { background:rgba(88,166,255,.04) !important; }
+
+  .sort-th { cursor:pointer; user-select:none; transition:color .12s; white-space:nowrap; }
+  .sort-th:hover { color:#79c0ff !important; }
+
+  .badge {
+    display:inline-flex; align-items:center; gap:4px;
+    font-size:11px; font-weight:700; padding:3px 9px;
+    border-radius:20px; white-space:nowrap;
+  }
+
+  .glowing-dot {
+    width:8px; height:8px; border-radius:50%; display:inline-block;
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+
+  input[type=text]:focus { outline:2px solid rgba(88,166,255,.5) !important; }
+`;
+
+// ─── Status badge ─────────────────────────────────────────────────────────────
+
+const StatusBadge: React.FC<{ s: OutcomeStatus }> = ({ s }) => {
+  const cfg: Record<OutcomeStatus, { icon:string; label:string; bg:string; color:string; border:string }> = {
+    WIN:     { icon:"✅", label:"WIN",     bg:"rgba(63,185,80,.12)",  color:"#3fb950", border:"rgba(63,185,80,.35)"  },
+    LOSS:    { icon:"❌", label:"LOSS",    bg:"rgba(248,81,73,.12)",  color:"#f85149", border:"rgba(248,81,73,.35)"  },
+    PENDING: { icon:"⏳", label:"PENDING", bg:"rgba(88,166,255,.1)",  color:"#58a6ff", border:"rgba(88,166,255,.3)"  },
+    EXPIRED: { icon:"💤", label:"EXPIRED", bg:"rgba(72,79,88,.2)",    color:"#8b949e", border:"rgba(72,79,88,.4)"    },
   };
   const c = cfg[s];
   return (
-    <span style={{ fontSize:11, fontWeight:700, padding:"2px 8px", borderRadius:4, background:c.bg, color:c.color }}>
-      {c.label}
+    <span className="badge" style={{ background:c.bg, color:c.color, border:`1.5px solid ${c.border}` }}>
+      {c.icon} {c.label}
     </span>
   );
+};
+
+// ─── Stat Card ────────────────────────────────────────────────────────────────
+
+interface StatCardProps {
+  label: string;
+  value: string | number;
+  sub?: string;
+  color?: string;
+  icon?: string;
+  large?: boolean;
+  gradient?: string;
+  glow?: string;
 }
-
-// ─── Stat Card ─────────────────────────────────────────────────────────────────
-
-const StatCard: React.FC<{ label: string; value: string | number; sub?: string; color?: string; large?: boolean }> =
-  ({ label, value, sub, color, large }) => (
-  <div style={{
-    background:"#1c2128", border:"1px solid #30363d", borderRadius:10,
-    padding: large ? "20px 24px" : "14px 18px",
-    display:"flex", flexDirection:"column", gap:4,
+const StatCard: React.FC<StatCardProps> = ({ label, value, sub, color, icon, large, gradient, glow }) => (
+  <div className="perf-card" style={{
+    padding: large ? "22px 24px" : "16px 18px",
+    background: gradient ?? "#161b22",
+    boxShadow: glow ? `0 0 20px ${glow}18` : undefined,
+    display: "flex", flexDirection: "column", gap: 5,
   }}>
-    <div style={{ fontSize:11, color:"#8b949e", textTransform:"uppercase", letterSpacing:"0.6px" }}>{label}</div>
-    <div style={{ fontSize: large ? 36 : 24, fontWeight:800, color: color ?? "#e6edf3", lineHeight:1 }}>
+    <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+      {icon && <span style={{ fontSize:14 }}>{icon}</span>}
+      <span style={{ fontSize:11, color:"#8b949e", textTransform:"uppercase", letterSpacing:".7px", fontWeight:600 }}>{label}</span>
+    </div>
+    <div style={{ fontSize: large ? 38 : 26, fontWeight:900, color: color ?? "#e6edf3", lineHeight:1, letterSpacing:"-0.5px" }}>
       {value}
     </div>
-    {sub && <div style={{ fontSize:11, color:"#8b949e" }}>{sub}</div>}
+    {sub && <div style={{ fontSize:11, color:"#8b949e", marginTop:1 }}>{sub}</div>}
   </div>
 );
 
-// ─── Mini bar ─────────────────────────────────────────────────────────────────
+// ─── Circular Progress ────────────────────────────────────────────────────────
 
-const WinRateBar: React.FC<{ wins: number; losses: number }> = ({ wins, losses }) => {
-  const total = wins + losses;
-  if (total === 0) return <span style={{fontSize:11,color:"#484f58"}}>no data</span>;
-  const wr = Math.round((wins / total) * 100);
-  const wPct = (wins / total) * 100;
+const CircularProgress: React.FC<{ value: number; size?: number; stroke?: number; color?: string; label?: string }> =
+  ({ value, size = 80, stroke = 7, color = "#3fb950", label }) => {
+  const r   = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const offset = circ - (Math.min(value,100) / 100) * circ;
   return (
-    <div style={{ display:"flex", alignItems:"center", gap:6 }}>
-      <div style={{ flex:1, height:6, borderRadius:3, background:"#21262d", overflow:"hidden" }}>
-        <div style={{ width:`${wPct}%`, height:"100%", background: winRateColor(wr), borderRadius:3 }} />
+    <div style={{ position:"relative", width:size, height:size, display:"inline-flex", alignItems:"center", justifyContent:"center" }}>
+      <svg width={size} height={size} style={{ transform:"rotate(-90deg)", position:"absolute" }}>
+        <circle cx={size/2} cy={size/2} r={r} fill="none" stroke="#21262d" strokeWidth={stroke} />
+        <circle cx={size/2} cy={size/2} r={r} fill="none" stroke={color} strokeWidth={stroke}
+          strokeDasharray={circ} strokeDashoffset={offset}
+          strokeLinecap="round"
+          style={{ transition:"stroke-dashoffset .6s ease" }}
+        />
+      </svg>
+      <div style={{ textAlign:"center", zIndex:1 }}>
+        <div style={{ fontSize:17, fontWeight:900, color, lineHeight:1 }}>{Math.round(value)}%</div>
+        {label && <div style={{ fontSize:9, color:"#8b949e", marginTop:1 }}>{label}</div>}
       </div>
-      <span style={{ fontSize:12, fontWeight:700, color: winRateColor(wr), minWidth:36 }}>{wr}%</span>
-      <span style={{ fontSize:10, color:"#484f58" }}>{wins}W/{losses}L</span>
     </div>
   );
 };
 
-// ─── Equity Curve (SVG) ───────────────────────────────────────────────────────
+// ─── Win Rate Bar ─────────────────────────────────────────────────────────────
 
-const EquityCurve: React.FC<{ data: { date: string; cumR: number }[] }> = ({ data }) => {
+const WinRateBar: React.FC<{ wins:number; losses:number; compact?:boolean }> = ({ wins, losses, compact }) => {
+  const total = wins + losses;
+  if (total === 0) return <span style={{ fontSize:11, color:"#484f58" }}>—</span>;
+  const wr   = Math.round((wins / total) * 100);
+  const wPct = (wins / total) * 100;
+  const col  = winRateColor(wr);
+  return (
+    <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+      <div style={{ flex:1, height: compact ? 5 : 7, borderRadius:4, background:"#21262d", overflow:"hidden", minWidth:60 }}>
+        <div style={{ width:`${wPct}%`, height:"100%",
+          background:`linear-gradient(90deg,${col}aa,${col})`,
+          borderRadius:4, transition:"width .4s ease" }} />
+      </div>
+      <span style={{ fontSize: compact ? 11 : 12, fontWeight:700, color:col, minWidth:32 }}>{wr}%</span>
+      {!compact && <span style={{ fontSize:10, color:"#484f58" }}>{wins}W {losses}L</span>}
+    </div>
+  );
+};
+
+// ─── Enhanced Equity Curve (SVG) ──────────────────────────────────────────────
+
+const EquityCurve: React.FC<{ data: { date:string; cumR:number }[] }> = ({ data }) => {
   if (data.length < 2) {
     return (
-      <div style={{ height:140, display:"flex", alignItems:"center", justifyContent:"center", color:"#484f58", fontSize:13 }}>
-        Not enough data yet — needs at least 2 resolved signals
+      <div style={{ height:160, display:"flex", flexDirection:"column", alignItems:"center",
+        justifyContent:"center", color:"#484f58", gap:8 }}>
+        <span style={{ fontSize:32, opacity:.3 }}>📈</span>
+        <span style={{ fontSize:13 }}>Need at least 2 resolved signals</span>
       </div>
     );
   }
-  const W = 800, H = 140, PAD = 20;
-  const minR = Math.min(0, ...data.map(d => d.cumR));
-  const maxR = Math.max(1, ...data.map(d => d.cumR));
-  const range = maxR - minR || 1;
+
+  const W = 800, H = 160, PX = 30, PY = 16;
+  const minR   = Math.min(0, ...data.map(d => d.cumR));
+  const maxR   = Math.max(0.5, ...data.map(d => d.cumR));
+  const range  = maxR - minR || 1;
+  const lastR  = data[data.length - 1].cumR;
+  const color  = lastR >= 0 ? "#3fb950" : "#f85149";
+  const zeroY  = (H - PY) - ((0 - minR) / range) * (H - PY * 2);
+
   const pts = data.map((d, i) => ({
-    x: PAD + (i / (data.length - 1)) * (W - PAD * 2),
-    y: (H - PAD) - ((d.cumR - minR) / range) * (H - PAD * 2),
+    x: PX + (i / (data.length - 1)) * (W - PX * 2),
+    y: (H - PY) - ((d.cumR - minR) / range) * (H - PY * 2),
+    d,
   }));
-  const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
-  const areaD = pathD + ` L ${pts[pts.length-1].x.toFixed(1)} ${H-PAD} L ${pts[0].x.toFixed(1)} ${H-PAD} Z`;
-  const zero = (H - PAD) - ((0 - minR) / range) * (H - PAD * 2);
-  const lastR = data[data.length-1].cumR;
-  const color = lastR >= 0 ? "#26a69a" : "#ef5350";
+
+  // Smooth bezier path
+  const pathD = pts.reduce((acc, p, i) => {
+    if (i === 0) return `M ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+    const prev = pts[i - 1];
+    const cx   = (prev.x + p.x) / 2;
+    return acc + ` C ${cx.toFixed(1)} ${prev.y.toFixed(1)}, ${cx.toFixed(1)} ${p.y.toFixed(1)}, ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+  }, "");
+
+  const areaD = pathD
+    + ` L ${pts[pts.length-1].x.toFixed(1)} ${zeroY.toFixed(1)}`
+    + ` L ${pts[0].x.toFixed(1)} ${zeroY.toFixed(1)} Z`;
+
+  // Grid lines (4 horizontal)
+  const gridLines = [0, 0.33, 0.66, 1].map(t => {
+    const val  = minR + t * range;
+    const y    = (H - PY) - ((val - minR) / range) * (H - PY * 2);
+    const disp = val >= 0 ? `+${val.toFixed(1)}R` : `${val.toFixed(1)}R`;
+    return { y, disp, isZero: Math.abs(val) < range * 0.05 };
+  });
 
   return (
-    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display:"block" }}>
-      <line x1={PAD} y1={zero.toFixed(1)} x2={W-PAD} y2={zero.toFixed(1)}
-        stroke="#30363d" strokeWidth="1" strokeDasharray="4,4" />
-      <path d={areaD} fill={color} opacity="0.08" />
-      <path d={pathD} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      {pts.filter((_,i) => i === 0 || i === pts.length-1).map((p, i) => (
-        <circle key={i} cx={p.x.toFixed(1)} cy={p.y.toFixed(1)} r="4" fill={color} />
-      ))}
-      <text x={PAD} y={H-4} fill="#484f58" fontSize="10">{data[0].date}</text>
-      <text x={W-PAD} y={H-4} fill="#484f58" fontSize="10" textAnchor="end">{data[data.length-1].date}</text>
-      <text x={W-PAD} y={pts[pts.length-1].y-8} fill={color} fontSize="11" fontWeight="700" textAnchor="end">
-        {lastR >= 0 ? "+" : ""}{lastR.toFixed(1)}R
-      </text>
-    </svg>
+    <div style={{ position:"relative" }}>
+      <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display:"block" }}>
+        <defs>
+          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%"   stopColor={color} stopOpacity=".25" />
+            <stop offset="100%" stopColor={color} stopOpacity=".01" />
+          </linearGradient>
+          <filter id="glow">
+            <feGaussianBlur stdDeviation="2.5" result="coloredBlur"/>
+            <feMerge><feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+        </defs>
+
+        {/* Grid lines */}
+        {gridLines.map((g, i) => (
+          <g key={i}>
+            <line x1={PX} y1={g.y.toFixed(1)} x2={W-PX} y2={g.y.toFixed(1)}
+              stroke={g.isZero ? "#484f58" : "#21262d"}
+              strokeWidth={g.isZero ? 1.5 : 1}
+              strokeDasharray={g.isZero ? "6,4" : "4,6"} />
+            <text x={PX - 4} y={(g.y + 4).toFixed(1)} fill="#484f58" fontSize="9" textAnchor="end">
+              {g.disp}
+            </text>
+          </g>
+        ))}
+
+        {/* Area fill */}
+        <path d={areaD} fill="url(#areaGrad)" />
+
+        {/* Line */}
+        <path d={pathD} fill="none" stroke={color} strokeWidth="2.5"
+          strokeLinecap="round" strokeLinejoin="round" filter="url(#glow)" />
+
+        {/* Dots at significant points — every 5th or start/end */}
+        {pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % Math.max(1, Math.floor(pts.length / 8)) === 0).map((p, i) => (
+          <circle key={i} cx={p.x.toFixed(1)} cy={p.y.toFixed(1)} r={i === 0 || i === pts.length - 1 ? 4.5 : 3}
+            fill={color} stroke="#0d1117" strokeWidth="1.5" />
+        ))}
+
+        {/* Start/end labels */}
+        <text x={PX} y={H-2} fill="#484f58" fontSize="9">{data[0].date}</text>
+        <text x={W - PX} y={H-2} fill="#484f58" fontSize="9" textAnchor="end">{data[data.length-1].date}</text>
+
+        {/* Final R label */}
+        <text x={W - PX} y={(pts[pts.length-1].y - 10).toFixed(1)}
+          fill={color} fontSize="13" fontWeight="800" textAnchor="end" filter="url(#glow)">
+          {lastR >= 0 ? "+" : ""}{lastR.toFixed(2)}R
+        </text>
+      </svg>
+    </div>
+  );
+};
+
+// ─── Breakdown Table ──────────────────────────────────────────────────────────
+
+const BreakdownTable: React.FC<{
+  title: string;
+  icon: string;
+  data: Record<string, { wins:number; losses:number; winRate:number }>;
+  labelMap?: Record<string,string>;
+}> = ({ title, icon, data, labelMap }) => {
+  const rows = Object.entries(data)
+    .filter(([, v]) => v.wins + v.losses > 0)
+    .sort((a, b) => b[1].winRate - a[1].winRate);
+
+  if (rows.length === 0) return (
+    <div className="perf-card" style={{ padding:"20px", textAlign:"center", color:"#484f58", fontSize:13 }}>
+      No data yet
+    </div>
+  );
+
+  const best = rows[0];
+
+  return (
+    <div className="perf-card" style={{ overflow:"hidden" }}>
+      {/* Header */}
+      <div style={{ padding:"14px 18px", borderBottom:"1px solid #21262d",
+        display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+        <div style={{ display:"flex", alignItems:"center", gap:7 }}>
+          <span style={{ fontSize:16 }}>{icon}</span>
+          <span style={{ fontSize:12, fontWeight:700, color:"#8b949e", textTransform:"uppercase", letterSpacing:".6px" }}>
+            {title}
+          </span>
+        </div>
+        <span style={{ fontSize:11, color:"#3fb950", fontWeight:700, background:"rgba(63,185,80,.1)",
+          padding:"2px 8px", borderRadius:20, border:"1px solid rgba(63,185,80,.25)" }}>
+          🏆 {labelMap?.[best[0]] ?? best[0]} {best[1].winRate}%
+        </span>
+      </div>
+
+      {/* Rows */}
+      <div>
+        {rows.map(([k, v], i) => {
+          const label = labelMap?.[k] ?? k;
+          const total = v.wins + v.losses;
+          const wr    = v.winRate;
+          const col   = winRateColor(wr);
+          return (
+            <div key={k} style={{
+              padding:"11px 18px",
+              borderBottom: i < rows.length - 1 ? "1px solid #21262d" : "none",
+              display:"grid", gridTemplateColumns:"1fr 1fr auto",
+              alignItems:"center", gap:12,
+              background: i === 0 ? "rgba(63,185,80,.04)" : "transparent",
+            }}>
+              <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+                {i === 0 && <span style={{ fontSize:11 }}>🏆</span>}
+                {i === 1 && <span style={{ fontSize:11 }}>🥈</span>}
+                {i === 2 && <span style={{ fontSize:11 }}>🥉</span>}
+                {i > 2   && <span style={{ fontSize:11, color:"#484f58" }}>{i+1}.</span>}
+                <span style={{ fontSize:13, fontWeight:600, color:"#e6edf3" }}>{label}</span>
+              </div>
+              <WinRateBar wins={v.wins} losses={v.losses} compact />
+              <div style={{ textAlign:"right", minWidth:50 }}>
+                <span style={{ fontSize:12, fontWeight:700, color:col }}>{wr}%</span>
+                <div style={{ fontSize:10, color:"#484f58" }}>{total} sig</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 };
 
 // ─── Signal History Row ───────────────────────────────────────────────────────
 
-const HistoryRow: React.FC<{ o: SignalOutcome; idx: number }> = ({ o, idx }) => {
-  const [expanded, setExpanded] = useState(false);
-  const s = o.signal;
-  const isLong = s.type === "LONG";
-  const sideColor = isLong ? "#26a69a" : "#ef5350";
-  const tierIcons: Record<string, string> = { GOLDEN:"🏆", SILVER:"🥈", NORMAL:"⚡" };
+const HistoryRow: React.FC<{ o:SignalOutcome; idx:number }> = ({ o, idx }) => {
+  const [open, setOpen] = useState(false);
+  const s       = o.signal;
+  const isLong  = s.type === "LONG";
+  const sideCol = isLong ? "#3fb950" : "#f85149";
+  const tierMap: Record<string,string> = { GOLDEN:"🏆", SILVER:"🥈", NORMAL:"⚡" };
+  const rrColor = o.status === "WIN" ? "#3fb950" : o.status === "LOSS" ? "#f85149" : "#8b949e";
 
   return (
     <>
-      <tr
-        style={{ background: idx % 2 === 0 ? "#0d1117" : "#111820", cursor:"pointer" }}
-        onClick={() => setExpanded(e => !e)}
-      >
-        <td style={{ padding:"10px 12px", fontSize:13, fontWeight:700, color:sideColor }}>
-          {isLong ? "▲" : "▼"} {s.type}
+      <tr className="history-row" onClick={() => setOpen(e => !e)}
+        style={{ background: idx % 2 === 0 ? "#0d1117" : "#0f1419" }}>
+
+        {/* Direction */}
+        <td style={{ padding:"11px 12px" }}>
+          <span style={{ display:"inline-flex", alignItems:"center", gap:4,
+            background: isLong ? "rgba(63,185,80,.12)" : "rgba(248,81,73,.12)",
+            border:`1px solid ${sideCol}44`, borderRadius:6, padding:"3px 8px",
+            fontSize:12, fontWeight:800, color:sideCol }}>
+            {isLong ? "▲ LONG" : "▼ SHORT"}
+          </span>
         </td>
-        <td style={{ padding:"10px 12px", fontSize:12, fontWeight:600 }}>
-          {s.pair.replace("USDT","")}<span style={{ color:"#484f58" }}>/USDT</span>
+
+        {/* Pair */}
+        <td style={{ padding:"11px 12px" }}>
+          <span style={{ fontSize:13, fontWeight:700, color:"#e6edf3" }}>{s.pair.replace("USDT","")}</span>
+          <span style={{ fontSize:11, color:"#484f58" }}>/USDT</span>
         </td>
-        <td style={{ padding:"10px 12px", fontSize:11, color:"#8b949e" }}>{s.timeframe.toUpperCase()}</td>
-        <td style={{ padding:"10px 12px" }}>
-          <span style={{ fontSize:11 }}>{tierIcons[s.tier ?? "NORMAL"]} {s.tier}</span>
+
+        {/* TF */}
+        <td style={{ padding:"11px 12px" }}>
+          <span style={{ fontSize:11, background:"#1c2128", border:"1px solid #30363d",
+            borderRadius:5, padding:"2px 7px", color:"#8b949e", fontWeight:600 }}>
+            {s.timeframe.toUpperCase()}
+          </span>
         </td>
-        <td style={{ padding:"10px 12px" }}>{statusBadge(o.status)}</td>
-        <td style={{ padding:"10px 12px", fontSize:12, fontVariantNumeric:"tabular-nums" }}>
+
+        {/* Tier */}
+        <td style={{ padding:"11px 12px" }}>
+          <span style={{ fontSize:12 }}>{tierMap[s.tier ?? "NORMAL"]} {s.tier}</span>
+        </td>
+
+        {/* Status */}
+        <td style={{ padding:"11px 12px" }}><StatusBadge s={o.status} /></td>
+
+        {/* Entry */}
+        <td style={{ padding:"11px 12px", fontSize:12, fontVariantNumeric:"tabular-nums", color:"#c9d1d9" }}>
           ${fmtPrice(s.entry)}
         </td>
-        <td style={{ padding:"10px 12px", fontSize:12, color:"#ef5350", fontVariantNumeric:"tabular-nums" }}>
+
+        {/* SL */}
+        <td style={{ padding:"11px 12px", fontSize:12, color:"#f85149", fontVariantNumeric:"tabular-nums" }}>
           ${fmtPrice(s.stopLoss)}
         </td>
-        <td style={{ padding:"10px 12px", fontSize:12, color:"#26a69a", fontVariantNumeric:"tabular-nums" }}>
+
+        {/* TP */}
+        <td style={{ padding:"11px 12px", fontSize:12, color:"#3fb950", fontVariantNumeric:"tabular-nums" }}>
           ${fmtPrice(s.takeProfit)}
         </td>
-        <td style={{ padding:"10px 12px", fontSize:12 }}>
+
+        {/* R:R */}
+        <td style={{ padding:"11px 12px", fontSize:12, fontWeight:700, color:"#d2a8ff" }}>
           1:{s.riskReward}
         </td>
-        <td style={{ padding:"10px 12px", fontSize:11, color:"#26a69a", fontVariantNumeric:"tabular-nums" }}>
-          {s.trailActivate && s.trailActivate > 0
-            ? `$${fmtPrice(s.trailActivate)}`
-            : <span style={{ color:"#484f58" }}>—</span>}
+
+        {/* Achieved R */}
+        <td style={{ padding:"11px 12px" }}>
+          <span style={{ fontSize:13, fontWeight:800, color:rrColor }}>
+            {o.rrAchieved !== undefined
+              ? (o.rrAchieved >= 0 ? "+" : "") + o.rrAchieved + "R"
+              : <span style={{ color:"#484f58" }}>—</span>}
+          </span>
         </td>
-        <td style={{ padding:"10px 12px", fontSize:12, fontWeight:700,
-          color: o.status==="WIN" ? "#26a69a" : o.status==="LOSS" ? "#ef5350" : "#8b949e" }}>
-          {o.rrAchieved !== undefined ? (o.rrAchieved >= 0 ? "+" : "") + o.rrAchieved + "R" : "—"}
+
+        {/* Confidence */}
+        <td style={{ padding:"11px 12px" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:5 }}>
+            <div style={{ width:36, height:4, borderRadius:2, background:"#21262d", overflow:"hidden" }}>
+              <div style={{ width:`${s.confidence}%`, height:"100%",
+                background: s.confidence >= 85 ? "#3fb950" : s.confidence >= 70 ? "#d29922" : "#f85149",
+                borderRadius:2 }} />
+            </div>
+            <span style={{ fontSize:11, color:"#8b949e" }}>{s.confidence}%</span>
+          </div>
         </td>
-        <td style={{ padding:"10px 12px", fontSize:11, color:"#484f58" }}>
-          {s.confidence}%
-        </td>
-        <td style={{ padding:"10px 12px", fontSize:11, color:"#484f58" }}>
+
+        {/* Age */}
+        <td style={{ padding:"11px 12px", fontSize:11, color:"#484f58" }}>
           {fmtAge(o.openedAt)}
         </td>
-        <td style={{ padding:"10px 12px", fontSize:11, color:"#484f58" }}>
-          {o.source === "backtest" ? "📊 BT" : "🔴 Live"}
+
+        {/* Source */}
+        <td style={{ padding:"11px 12px" }}>
+          <span style={{ fontSize:10, padding:"2px 6px", borderRadius:4,
+            background: o.source === "backtest" ? "#21262d" : "rgba(248,81,73,.1)",
+            color: o.source === "backtest" ? "#8b949e" : "#f85149",
+            border: `1px solid ${o.source === "backtest" ? "#30363d" : "rgba(248,81,73,.3)"}` }}>
+            {o.source === "backtest" ? "📊 BT" : "🔴 Live"}
+          </span>
         </td>
-        <td style={{ padding:"10px 12px", fontSize:11, color:"#58a6ff" }}>
-          {expanded ? "▲" : "▼"}
+
+        {/* Expand toggle */}
+        <td style={{ padding:"11px 12px", textAlign:"center", fontSize:11, color:"#484f58" }}>
+          {open ? "▲" : "▼"}
         </td>
       </tr>
-      {expanded && (
-        <tr style={{ background:"#161b22" }}>
-          <td colSpan={15} style={{ padding:"12px 16px" }}>
-            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:16, marginBottom:10 }}>
-              <div>
-                <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>OPENED</div>
-                <div style={{ fontSize:12 }}>{fmtTime(o.openedAt)}</div>
-              </div>
-              {o.closedAt && (
-                <div>
-                  <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>CLOSED</div>
-                  <div style={{ fontSize:12 }}>{fmtTime(o.closedAt)}</div>
+
+      {/* ── Expanded detail ── */}
+      {open && (
+        <tr style={{ background:"#111820" }}>
+          <td colSpan={14} style={{ padding:"14px 18px", borderBottom:"2px solid #30363d" }}>
+            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))", gap:12, marginBottom:14 }}>
+              {[
+                { label:"Opened",       val:fmtTime(o.openedAt) },
+                o.closedAt   ? { label:"Closed",      val:fmtTime(o.closedAt) }         : null,
+                o.closePrice ? { label:"Close Price",  val:"$" + fmtPrice(o.closePrice) } : null,
+                o.maxRunup   !== undefined ? { label:"Max Runup",   val:"+" + o.maxRunup + "R",   col:"#3fb950" } : null,
+                o.maxDrawdown!== undefined ? { label:"Max Drawdown",val:"-" + o.maxDrawdown + "R",col:"#f85149" } : null,
+              ].filter(Boolean).map((item: any) => (
+                <div key={item.label} style={{ background:"#1c2128", border:"1px solid #21262d",
+                  borderRadius:8, padding:"10px 12px" }}>
+                  <div style={{ fontSize:10, color:"#484f58", marginBottom:3, textTransform:"uppercase" }}>{item.label}</div>
+                  <div style={{ fontSize:13, fontWeight:700, color: item.col ?? "#e6edf3" }}>{item.val}</div>
                 </div>
-              )}
-              {o.closePrice && (
-                <div>
-                  <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>CLOSE PRICE</div>
-                  <div style={{ fontSize:12 }}>${fmtPrice(o.closePrice)}</div>
-                </div>
-              )}
-              {o.maxRunup !== undefined && (
-                <div>
-                  <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>MAX RUNUP</div>
-                  <div style={{ fontSize:12, color:"#26a69a" }}>+{o.maxRunup}R</div>
-                </div>
-              )}
-              {o.maxDrawdown !== undefined && (
-                <div>
-                  <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>MAX DRAWDOWN</div>
-                  <div style={{ fontSize:12, color:"#ef5350" }}>-{o.maxDrawdown}R</div>
-                </div>
-              )}
-            </div>
-            <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>SIGNAL REASONS</div>
-            <div style={{ display:"flex", flexWrap:"wrap", gap:4 }}>
-              {s.reasons.map((r, i) => (
-                <span key={i} style={{ fontSize:11, background:"#1c2128", border:"1px solid #30363d", borderRadius:4, padding:"2px 6px", color:"#8b949e" }}>
-                  {r}
-                </span>
               ))}
             </div>
 
-            {/* Trailing stop info */}
-            {s.trailActivate && s.trailActivate > 0 && (
-              <div style={{ marginTop:8, padding:"6px 10px", borderRadius:6,
-                background:"rgba(38,166,154,0.08)", border:"1px solid rgba(38,166,154,0.25)" }}>
-                <span style={{ fontSize:10, color:"#26a69a", fontWeight:700 }}>🎯 TRAILING STOP: </span>
-                <span style={{ fontSize:11, color:"#8b949e" }}>
-                  Activates @ ${fmtPrice(s.trailActivate)} (+{s.trailActivateR ?? 0.5}R) ·
-                  trails {s.trailDistanceR ?? 0.35}R below peak
-                </span>
-              </div>
-            )}
-
-            {/* Patterns */}
-            {(s.indicators as any)?.patterns?.length > 0 && (
-              <div style={{ marginTop:8 }}>
-                <div style={{ fontSize:10, color:"#484f58", marginBottom:4 }}>REVERSAL PATTERNS</div>
-                <div style={{ display:"flex", flexWrap:"wrap", gap:4 }}>
-                  {((s.indicators as any).patterns as string[]).map((p, i) => (
-                    <span key={i} style={{ fontSize:11, background:"rgba(88,166,255,0.1)",
-                      border:"1px solid rgba(88,166,255,0.25)", borderRadius:4, padding:"2px 6px", color:"#79c0ff" }}>
-                      {p}
-                    </span>
+            {/* Reasons */}
+            {s.reasons.length > 0 && (
+              <div style={{ marginBottom:10 }}>
+                <div style={{ fontSize:10, color:"#484f58", marginBottom:5, textTransform:"uppercase", letterSpacing:".5px" }}>
+                  Signal Reasons
+                </div>
+                <div style={{ display:"flex", flexWrap:"wrap", gap:5 }}>
+                  {s.reasons.map((r, i) => (
+                    <span key={i} style={{ fontSize:11, background:"#1c2128", border:"1px solid #30363d",
+                      borderRadius:6, padding:"3px 8px", color:"#8b949e" }}>{r}</span>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* FVG */}
-            {(s.indicators as any)?.fvg && (
-              <div style={{ marginTop:6, fontSize:11, padding:"4px 8px", borderRadius:4,
-                background:"rgba(210,168,255,0.08)", border:"1px solid rgba(210,168,255,0.2)", color:"#d2a8ff" }}>
-                {(s.indicators as any).fvg}
-              </div>
-            )}
-
-            {/* RSI multi-TF */}
-            {s.indicators?.rsi !== undefined && (
-              <div style={{ marginTop:6, display:"flex", gap:10, flexWrap:"wrap" }}>
+            {/* Trailing stop */}
+            {s.trailActivate && s.trailActivate > 0 && (
+              <div style={{ padding:"8px 12px", borderRadius:8, marginBottom:8,
+                background:"rgba(63,185,80,.07)", border:"1px solid rgba(63,185,80,.2)" }}>
+                <span style={{ fontSize:11, color:"#3fb950", fontWeight:700 }}>🎯 Trailing Stop — </span>
                 <span style={{ fontSize:11, color:"#8b949e" }}>
-                  RSI: <strong style={{ color: s.indicators.rsi < 35 ? "#ff7b72" : "#8b949e" }}>{s.indicators.rsi}</strong>
+                  Activates @ ${fmtPrice(s.trailActivate)} (+{s.trailActivateR ?? 1.2}R) ·
+                  trails {s.trailDistanceR ?? 0.4}R below peak
                 </span>
-                {(s.indicators as any).rsi_4h && (
-                  <span style={{ fontSize:11, color:"#8b949e" }}>
-                    4H: <strong style={{ color: (s.indicators as any).rsi_4h < 40 ? "#ff7b72" : "#8b949e" }}>{(s.indicators as any).rsi_4h}</strong>
-                  </span>
-                )}
-                {(s.indicators as any).rsi_1d && (
-                  <span style={{ fontSize:11, color:"#8b949e" }}>
-                    1D: <strong>{(s.indicators as any).rsi_1d}</strong>
-                  </span>
-                )}
               </div>
             )}
 
-            {s.indicators?.emaStack && (
-              <div style={{ marginTop:6, fontSize:11, color:"#484f58", fontFamily:"monospace" }}>
-                {s.indicators.emaStack}
-              </div>
-            )}
+            {/* Patterns + FVG + RSI */}
+            <div style={{ display:"flex", flexWrap:"wrap", gap:8, alignItems:"center" }}>
+              {(s.indicators as any)?.patterns?.map((p: string, i: number) => (
+                <span key={i} style={{ fontSize:11, background:"rgba(121,192,255,.08)",
+                  border:"1px solid rgba(121,192,255,.2)", borderRadius:6, padding:"3px 8px", color:"#79c0ff" }}>
+                  {p}
+                </span>
+              ))}
+              {(s.indicators as any)?.fvg && (
+                <span style={{ fontSize:11, background:"rgba(210,168,255,.08)",
+                  border:"1px solid rgba(210,168,255,.2)", borderRadius:6, padding:"3px 8px", color:"#d2a8ff" }}>
+                  {(s.indicators as any).fvg}
+                </span>
+              )}
+              {s.indicators?.rsi !== undefined && s.indicators?.rsi !== null && (
+                <span style={{ fontSize:11, color:"#8b949e" }}>
+                  RSI: <b style={{ color: (s.indicators.rsi as number) < 35 ? "#ff7b72" : "#8b949e" }}>{(s.indicators.rsi as number)}</b>
+                  {(s.indicators as any).rsi_4h && <> · 4H: <b>{(s.indicators as any).rsi_4h}</b></>}
+                  {(s.indicators as any).rsi_1d && <> · 1D: <b>{(s.indicators as any).rsi_1d}</b></>}
+                </span>
+              )}
+            </div>
           </td>
         </tr>
       )}
@@ -285,86 +536,149 @@ const HistoryRow: React.FC<{ o: SignalOutcome; idx: number }> = ({ o, idx }) => 
   );
 };
 
-// ─── Breakdown Table ───────────────────────────────────────────────────────────
-
-const BreakdownTable: React.FC<{
-  title: string;
-  data: Record<string, { wins: number; losses: number; winRate: number }>;
-  labelMap?: Record<string, string>;
-}> = ({ title, data, labelMap }) => {
-  const rows = Object.entries(data).sort((a, b) => b[1].winRate - a[1].winRate);
-  if (rows.length === 0) return null;
-  return (
-    <div style={{ background:"#1c2128", border:"1px solid #30363d", borderRadius:10, overflow:"hidden" }}>
-      <div style={{ padding:"12px 16px", fontSize:12, fontWeight:700, color:"#8b949e",
-        textTransform:"uppercase", letterSpacing:"0.6px", borderBottom:"1px solid #30363d" }}>
-        {title}
-      </div>
-      <table style={{ width:"100%", borderCollapse:"collapse" }}>
-        <thead>
-          <tr style={{ background:"#161b22" }}>
-            <th style={{ padding:"8px 12px", fontSize:11, color:"#484f58", textAlign:"left", fontWeight:600 }}>Name</th>
-            <th style={{ padding:"8px 12px", fontSize:11, color:"#484f58", textAlign:"left", fontWeight:600 }}>Win Rate</th>
-            <th style={{ padding:"8px 12px", fontSize:11, color:"#484f58", textAlign:"right", fontWeight:600 }}>Signals</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(([k, v], i) => (
-            <tr key={k} style={{ borderTop:"1px solid #21262d", background: i%2===0?"transparent":"#111820" }}>
-              <td style={{ padding:"8px 12px", fontSize:13, fontWeight:600 }}>
-                {labelMap?.[k] ?? k}
-              </td>
-              <td style={{ padding:"8px 12px", minWidth:160 }}>
-                <WinRateBar wins={v.wins} losses={v.losses} />
-              </td>
-              <td style={{ padding:"8px 12px", fontSize:12, color:"#8b949e", textAlign:"right" }}>
-                {v.wins + v.losses}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-};
-
 // ─── Main Performance Page ────────────────────────────────────────────────────
 
 type FilterType = "ALL" | "WIN" | "LOSS" | "PENDING" | "EXPIRED";
-type SortKey   = "time" | "rr" | "conf" | "pair";
+type SortKey    = "time" | "rr" | "conf" | "pair";
+type SectionKey = "overview" | "breakdown" | "history";
 
-const PYTHON_ENGINE_URL = 'http://localhost:8732';
+const PYTHON_ENGINE_URL = "http://localhost:8732";
+
+const FILTER_CFG: Record<FilterType,{ icon:string; label:string; color:string; border:string; activeBg:string }> = {
+  ALL:     { icon:"🔵", label:"All",     color:"#58a6ff", border:"rgba(88,166,255,.4)",  activeBg:"rgba(88,166,255,.12)"  },
+  WIN:     { icon:"✅", label:"Wins",    color:"#3fb950", border:"rgba(63,185,80,.4)",   activeBg:"rgba(63,185,80,.12)"   },
+  LOSS:    { icon:"❌", label:"Losses",  color:"#f85149", border:"rgba(248,81,73,.4)",   activeBg:"rgba(248,81,73,.12)"   },
+  PENDING: { icon:"⏳", label:"Pending", color:"#d29922", border:"rgba(210,153,34,.4)",  activeBg:"rgba(210,153,34,.12)"  },
+  EXPIRED: { icon:"💤", label:"Expired", color:"#8b949e", border:"rgba(139,148,158,.4)", activeBg:"rgba(139,148,158,.1)"  },
+};
+
+// ─── Build PerformanceStats + SignalOutcome[] from Python engine /performance ──
+// Single source of truth — engine DB tracks ALL resolved signals including ones
+// that closed before the extension's 5-second poll had a chance to see them.
+function buildStatsFromEngine(data: any): { stats: PerformanceStats; outcomes: SignalOutcome[] } {
+  const recent: any[] = data.recent ?? [];
+
+  const outcomes: SignalOutcome[] = recent
+    .filter((r: any) => (r.confidence ?? 0) >= 70)
+    .map((r: any) => {
+      let reasons: string[] = [];
+      try { reasons = typeof r.reasons === "string" ? JSON.parse(r.reasons) : (r.reasons ?? []); } catch { reasons = []; }
+      let indicators: any = { rsi: 0, emaStack: "", macdCross: false, nearLevel: null };
+      try {
+        const ind = typeof r.indicators === "string" ? JSON.parse(r.indicators) : (r.indicators ?? {});
+        indicators = { rsi: ind.rsi ?? null, emaStack: ind.emaStack ?? "", macdCross: ind.macdCross ?? false, nearLevel: ind.nearLevel ?? null, ...ind };
+      } catch { /* use defaults */ }
+
+      const signal: any = {
+        id: r.id, pair: r.pair, timeframe: r.timeframe, type: r.type,
+        tier: r.tier ?? "NORMAL", confidence: r.confidence,
+        reasons, entry: r.entry, stopLoss: r.stop_loss,
+        takeProfit: r.take_profit, riskReward: r.risk_reward,
+        trailActivate: r.trail_activate ?? 0, trailDistance: r.trail_distance ?? 0,
+        trailActivateR: 1.2, trailDistanceR: 0.4,
+        timestamp: r.timestamp, candleTime: r.candle_time, indicators,
+      };
+
+      const status = (["WIN","LOSS","EXPIRED","PENDING"].includes(r.status) ? r.status : "PENDING") as OutcomeStatus;
+      return {
+        signal, status, openedAt: r.timestamp,
+        closedAt:   r.closed_at   ?? undefined,
+        closePrice: r.close_price ?? undefined,
+        rrAchieved: r.rr_achieved ?? undefined,
+        source: "forward" as const,
+      };
+    });
+
+  const resolved = outcomes.filter(o => o.status === "WIN" || o.status === "LOSS");
+  const wins     = resolved.filter(o => o.status === "WIN");
+  const losses   = resolved.filter(o => o.status === "LOSS");
+  const pending  = outcomes.filter(o => o.status === "PENDING").length;
+  const expired  = outcomes.filter(o => o.status === "EXPIRED").length;
+
+  const winRate       = resolved.length > 0 ? Math.round((wins.length / resolved.length) * 100) : 0;
+  const avgRRAchieved = wins.length > 0 ? parseFloat((wins.reduce((s, o) => s + (o.rrAchieved ?? 0), 0) / wins.length).toFixed(2)) : 0;
+  const avgRRTarget   = resolved.length > 0 ? parseFloat((resolved.reduce((s, o) => s + o.signal.riskReward, 0) / resolved.length).toFixed(2)) : 0;
+  const totalWinR     = wins.reduce((s, o) => s + (o.rrAchieved ?? 0), 0);
+  const totalLossR    = Math.abs(losses.reduce((s, o) => s + (o.rrAchieved ?? 0), 0));
+  const profitFactor  = totalLossR > 0 ? parseFloat((totalWinR / totalLossR).toFixed(2)) : totalWinR > 0 ? 99 : 0;
+  const avgConfidence = outcomes.length > 0 ? Math.round(outcomes.reduce((s, o) => s + o.signal.confidence, 0) / outcomes.length) : 0;
+
+  const makeGroup = (key: (o: SignalOutcome) => string) => {
+    const g: Record<string,{wins:number;losses:number;winRate:number}> = {};
+    for (const o of resolved) {
+      const k = key(o); if (!g[k]) g[k] = {wins:0,losses:0,winRate:0};
+      if (o.status === "WIN") g[k].wins++; else g[k].losses++;
+    }
+    for (const k of Object.keys(g)) {
+      const t = g[k].wins + g[k].losses;
+      g[k].winRate = t > 0 ? Math.round((g[k].wins / t) * 100) : 0;
+    }
+    return g;
+  };
+
+  const byPair      = makeGroup(o => o.signal.pair);
+  const byTimeframe = makeGroup(o => o.signal.timeframe);
+  const byTier      = makeGroup(o => o.signal.tier ?? "NORMAL");
+  const byType      = makeGroup(o => o.signal.type);
+  const best = (g: typeof byPair) =>
+    Object.entries(g).filter(([,v]) => v.wins + v.losses >= 2)
+      .sort((a,b) => b[1].winRate - a[1].winRate)[0]?.[0] ?? "—";
+
+  const sorted = [...resolved].sort((a,b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
+  let cumR = 0;
+  const equityCurve = sorted.map(o => {
+    cumR += o.rrAchieved ?? 0;
+    return { date: new Date(o.closedAt ?? 0).toLocaleDateString(), cumR: parseFloat(cumR.toFixed(2)) };
+  });
+
+  const stats: PerformanceStats = {
+    totalSignals: outcomes.length, wins: wins.length, losses: losses.length,
+    pending, expired, winRate, avgRRAchieved, avgRRTarget, profitFactor,
+    bestPair: best(byPair), bestTimeframe: best(byTimeframe), bestTier: best(byTier),
+    avgConfidence, byPair, byTimeframe, byTier, byType,
+    last30Days: outcomes.slice(0, 100), equityCurve,
+  };
+
+  return { stats, outcomes };
+}
 
 const PerformancePage: React.FC = () => {
-  const [stats, setStats]       = useState<PerformanceStats | null>(null);
-  const [outcomes, setOutcomes] = useState<SignalOutcome[]>([]);
-  const [loading, setLoading]   = useState(true);
-  const [backtesting, setBT]    = useState(false);
-  const [btResult, setBTResult] = useState<string>("");
-  const [filter, setFilter]     = useState<FilterType>("ALL");
-  const [sortKey, setSortKey]   = useState<SortKey>("time");
-  const [sortDir, setSortDir]   = useState<"asc"|"desc">("desc");
-  const [search, setSearch]     = useState("");
-  const [activeSection, setSection] = useState<"overview"|"breakdown"|"history">("overview");
-  const [engineStats, setEngineStats] = useState<any>(null);
+  const [stats,       setStats]       = useState<PerformanceStats | null>(null);
+  const [outcomes,    setOutcomes]    = useState<SignalOutcome[]>([]);
+  const [loading,     setLoading]     = useState(true);
+  const [syncing,     setSyncing]     = useState(false);
+  const [syncResult,  setSyncResult]  = useState("");
+  const [filter,      setFilter]      = useState<FilterType>("ALL");
+  const [sortKey,     setSortKey]     = useState<SortKey>("time");
+  const [sortDir,     setSortDir]     = useState<"asc"|"desc">("desc");
+  const [search,      setSearch]      = useState("");
+  const [section,     setSection]     = useState<SectionKey>("overview");
+  const [engineOnline,setEngineOnline]= useState(false);
 
-  // Load from extension background AND Python engine
   const load = useCallback(async () => {
     try {
-      // Load from extension background (locally tracked signals)
-      const resp = await browser.runtime.sendMessage({ type: "GET_PERFORMANCE" }) as any;
-      if (resp?.stats)    setStats(resp.stats);
-      if (resp?.outcomes) setOutcomes(resp.outcomes);
-
-      // Also fetch live stats from Python engine directly
+      // ── PRIMARY: Python engine is the single source of truth ─────────────
+      // Engine DB has ALL resolved signals including ones that closed before
+      // the extension's 5s poll window. Extension local tracker misses these.
+      let loaded = false;
       try {
-        const r = await fetch(`${PYTHON_ENGINE_URL}/performance`, { signal: AbortSignal.timeout(3000) });
+        const r = await fetch(`${PYTHON_ENGINE_URL}/performance`, { signal: AbortSignal.timeout(4000) });
         if (r.ok) {
-          const d = await r.json();
-          setEngineStats(d);
+          const data = await r.json();
+          const { stats, outcomes } = buildStatsFromEngine(data);
+          setStats(stats);
+          setOutcomes(outcomes);
+          setEngineOnline(true);
+          loaded = true;
         }
-      } catch { /* engine offline */ }
+      } catch { setEngineOnline(false); }
 
+      // ── FALLBACK: extension local tracker if engine offline ───────────────
+      if (!loaded) {
+        const resp = await browser.runtime.sendMessage({ type: "GET_PERFORMANCE" }) as any;
+        if (resp?.stats)    setStats(resp.stats);
+        if (resp?.outcomes) setOutcomes(resp.outcomes);
+      }
     } catch (e) {
       console.error("Failed to load performance:", e);
     } finally {
@@ -374,45 +688,44 @@ const PerformancePage: React.FC = () => {
 
   useEffect(() => { load(); }, [load]);
 
-  const runBacktest = async () => {
-    setBT(true); setBTResult("⏳ Syncing from Python engine...");
+  const runSync = async () => {
+    setSyncing(true); setSyncResult("⏳ Syncing from Python engine…");
     try {
       const r = await browser.runtime.sendMessage({ type: "RUN_BACKTEST" }) as any;
-      setBTResult(r.success
-        ? `✅ Synced ${r.added} signals from Python engine (RSI Confluence + Trailing Stop)`
-        : `❌ Error: ${r.error}`);
+      setSyncResult(r.success
+        ? `✅ Synced ${r.added} new signal${r.added !== 1 ? "s" : ""} from engine`
+        : `❌ ${r.error}`);
       await load();
     } catch (e) {
-      setBTResult(`❌ Error: ${String(e)}`);
+      setSyncResult(`❌ ${String(e)}`);
     } finally {
-      setBT(false);
+      setSyncing(false);
     }
   };
 
-  const clearData = async () => {
+  const clearAll = async () => {
     if (!confirm("Clear all performance data? This cannot be undone.")) return;
-    // Clear extension local storage outcomes
     await browser.runtime.sendMessage({ type: "CLEAR_PERFORMANCE" });
-    // Also clear recentSignals cache so old signals don't re-populate
-    await browser.storage.local.remove(['signalOutcomes', 'recentSignals', 'urgentSignal']);
-    setStats(null); setOutcomes([]); setBTResult(""); setEngineStats(null);
-    // Reload fresh from clean engine DB
-    setTimeout(() => load(), 500);
+    await browser.storage.local.remove(["signalOutcomes", "recentSignals", "urgentSignal"]);
+    setStats(null); setOutcomes([]); setSyncResult("");
+    setTimeout(load, 500);
   };
 
-  // Filter + sort outcomes — only show >=70% confidence
+  // Filter + sort — exclude <70% confidence and test signals
   const filtered = outcomes
-    .filter(o => (o.signal.confidence ?? 0) >= 70)          // ← min 70% conf
-    .filter(o => (o.source ?? 'live') !== 'test')           // ← exclude test signals
+    .filter(o => (o.signal.confidence ?? 0) >= 70)
+    .filter(o => (o.source ?? "live") !== "test")
     .filter(o => filter === "ALL" || o.status === filter)
-    .filter(o => !search || o.signal.pair.toLowerCase().includes(search.toLowerCase()) || o.signal.type.toLowerCase().includes(search.toLowerCase()))
+    .filter(o => !search
+      || o.signal.pair.toLowerCase().includes(search.toLowerCase())
+      || o.signal.type.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => {
-      let diff = 0;
-      if (sortKey === "time")  diff = (a.openedAt ?? 0) - (b.openedAt ?? 0);
-      if (sortKey === "rr")    diff = (a.rrAchieved ?? 0) - (b.rrAchieved ?? 0);
-      if (sortKey === "conf")  diff = a.signal.confidence - b.signal.confidence;
-      if (sortKey === "pair")  diff = a.signal.pair.localeCompare(b.signal.pair);
-      return sortDir === "desc" ? -diff : diff;
+      let d = 0;
+      if (sortKey === "time") d = (a.openedAt ?? 0) - (b.openedAt ?? 0);
+      if (sortKey === "rr")   d = (a.rrAchieved ?? 0) - (b.rrAchieved ?? 0);
+      if (sortKey === "conf") d = a.signal.confidence - b.signal.confidence;
+      if (sortKey === "pair") d = a.signal.pair.localeCompare(b.signal.pair);
+      return sortDir === "desc" ? -d : d;
     });
 
   const toggleSort = (key: SortKey) => {
@@ -420,251 +733,364 @@ const PerformancePage: React.FC = () => {
     else { setSortKey(key); setSortDir("desc"); }
   };
 
-  if (loading) {
-    return (
-      <div style={{ display:"flex", alignItems:"center", justifyContent:"center", height:"100vh", flexDirection:"column", gap:16 }}>
-        <div style={{ width:40, height:40, border:"3px solid #30363d", borderTopColor:"#58a6ff", borderRadius:"50%", animation:"spin 0.8s linear infinite" }} />
-        <div style={{ color:"#8b949e", fontSize:14 }}>Loading performance data...</div>
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      </div>
-    );
-  }
+  // ── Loading screen ───────────────────────────────────────────────────────
+  if (loading) return (
+    <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
+      height:"100vh", flexDirection:"column", gap:14, background:"#0d1117" }}>
+      <style>{GLOBAL_CSS}</style>
+      <div style={{ width:44, height:44, border:"3px solid #21262d",
+        borderTopColor:"#58a6ff", borderRadius:"50%", animation:"spin .8s linear infinite" }} />
+      <div style={{ color:"#8b949e", fontSize:14 }}>Loading performance data…</div>
+    </div>
+  );
 
   const noData = !stats || stats.totalSignals === 0;
 
+  // ── Win/Loss counts for filter badges ────────────────────────────────────
+  const filterCounts: Record<FilterType,number> = {
+    ALL:     outcomes.length,
+    WIN:     outcomes.filter(o => o.status === "WIN").length,
+    LOSS:    outcomes.filter(o => o.status === "LOSS").length,
+    PENDING: outcomes.filter(o => o.status === "PENDING").length,
+    EXPIRED: outcomes.filter(o => o.status === "EXPIRED").length,
+  };
+
   return (
-    <div style={{ maxWidth:1200, margin:"0 auto", padding:"24px 20px", minHeight:"100vh" }}>
-      {/* Header */}
-      <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:24, flexWrap:"wrap", gap:12 }}>
-        <div>
-          <h1 style={{ fontSize:26, fontWeight:800, letterSpacing:"-0.5px" }}>
-            📊 Signal Performance
-          </h1>
-          <div style={{ fontSize:13, color:"#8b949e", marginTop:4 }}>
-            {stats ? `${stats.totalSignals} total signals · Last 30 days` : "No data yet"}
+    <div style={{ background:"#0d1117", minHeight:"100vh", color:"#e6edf3",
+      fontFamily:"-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" }}>
+      <style>{GLOBAL_CSS}</style>
+
+      {/* ── TOP NAVBAR ───────────────────────────────────────────────────── */}
+      <div style={{
+        position:"sticky", top:0, zIndex:100,
+        background:"rgba(13,17,23,.92)", backdropFilter:"blur(12px)",
+        borderBottom:"1px solid #21262d",
+        padding:"0 24px",
+      }}>
+        <div style={{ maxWidth:1200, margin:"0 auto", display:"flex",
+          alignItems:"center", justifyContent:"space-between", height:58 }}>
+
+          {/* Logo + title */}
+          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+            <div style={{ width:34, height:34, borderRadius:8,
+              background:"linear-gradient(135deg,#1a3a5c,#0d1117)",
+              border:"1px solid #30363d", display:"flex", alignItems:"center", justifyContent:"center", fontSize:18 }}>
+              📊
+            </div>
+            <div>
+              <div style={{ fontSize:15, fontWeight:800, letterSpacing:"-.3px" }}>Performance</div>
+              <div style={{ fontSize:11, color:"#8b949e" }}>Crypto Signal Pro</div>
+            </div>
           </div>
-        </div>
-        <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
-          <button onClick={runBacktest} disabled={backtesting} style={{
-            padding:"8px 16px", borderRadius:6, border:"1px solid #30363d",
-            background: backtesting ? "#161b22" : "#1c2128", color: backtesting ? "#484f58" : "#e6edf3",
-            cursor: backtesting ? "not-allowed" : "pointer", fontSize:13, fontWeight:600,
-          }}>
-            {backtesting ? "⏳ Syncing..." : "� Sync from Engine"}
-          </button>
-          <button onClick={load} style={{
-            padding:"8px 16px", borderRadius:6, border:"1px solid #30363d",
-            background:"#1c2128", color:"#e6edf3", cursor:"pointer", fontSize:13,
-          }}>🔄 Refresh</button>
-          <button onClick={clearData} style={{
-            padding:"8px 16px", borderRadius:6, border:"1px solid #ef535040",
-            background:"rgba(239,83,80,0.08)", color:"#ef5350", cursor:"pointer", fontSize:13,
-          }}>🗑 Clear</button>
+
+          {/* Engine status pill */}
+          <div style={{ display:"flex", alignItems:"center", gap:6,
+            background: engineOnline ? "rgba(63,185,80,.08)" : "rgba(248,81,73,.08)",
+            border:`1px solid ${engineOnline ? "rgba(63,185,80,.3)" : "rgba(248,81,73,.3)"}`,
+            borderRadius:20, padding:"4px 12px 4px 8px" }}>
+            <span className="glowing-dot"
+              style={{ background: engineOnline ? "#3fb950" : "#f85149",
+                boxShadow: engineOnline ? "0 0 6px #3fb950" : "none" }} />
+            <span style={{ fontSize:11, fontWeight:700,
+              color: engineOnline ? "#3fb950" : "#f85149" }}>
+              {engineOnline ? "Engine Online" : "Engine Offline"}
+            </span>
+          </div>
+
+          {/* Action buttons */}
+          <div style={{ display:"flex", gap:7 }}>
+            <button onClick={runSync} disabled={syncing} style={{
+              padding:"7px 14px", borderRadius:7,
+              border:"1px solid " + (syncing ? "#21262d" : "#30363d"),
+              background: syncing ? "#161b22" : "#1c2128",
+              color: syncing ? "#484f58" : "#e6edf3",
+              cursor: syncing ? "not-allowed" : "pointer",
+              fontSize:12, fontWeight:600, display:"flex", alignItems:"center", gap:5,
+            }}>
+              {syncing
+                ? <><span style={{ display:"inline-block", animation:"spin .8s linear infinite" }}>⟳</span> Syncing…</>
+                : "⟳ Sync Engine"}
+            </button>
+            <button onClick={load} style={{
+              padding:"7px 12px", borderRadius:7, border:"1px solid #30363d",
+              background:"#1c2128", color:"#e6edf3", cursor:"pointer", fontSize:12, fontWeight:600,
+            }}>↺ Refresh</button>
+            <button onClick={clearAll} style={{
+              padding:"7px 12px", borderRadius:7, border:"1px solid rgba(248,81,73,.3)",
+              background:"rgba(248,81,73,.07)", color:"#f85149", cursor:"pointer", fontSize:12,
+            }}>🗑</button>
+          </div>
         </div>
       </div>
 
-      {btResult && (
-        <div style={{ background:"#1c2128", border:"1px solid #30363d", borderRadius:8, padding:"10px 14px", marginBottom:20, fontSize:13, color:"#8b949e" }}>
-          {btResult}
+      {/* ── SYNC RESULT TOAST ─────────────────────────────────────────────── */}
+      {syncResult && (
+        <div style={{ maxWidth:1200, margin:"12px auto 0", padding:"0 24px" }}>
+          <div style={{ background:"#1c2128", border:"1px solid #30363d",
+            borderRadius:8, padding:"9px 14px", fontSize:12, color:"#8b949e",
+            display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+            <span>{syncResult}</span>
+            <button onClick={() => setSyncResult("")} style={{ background:"none", border:"none",
+              color:"#484f58", cursor:"pointer", fontSize:14 }}>✕</button>
+          </div>
         </div>
       )}
 
-      {noData ? (
-        <div style={{ textAlign:"center", padding:"60px 20px" }}>
-          <div style={{ fontSize:64, marginBottom:16, opacity:0.4 }}>📊</div>
-          <div style={{ fontSize:18, fontWeight:700, marginBottom:8 }}>No performance data yet</div>
-          <div style={{ fontSize:14, color:"#8b949e", marginBottom:24, maxWidth:400, margin:"0 auto 24px" }}>
-            Signals generating now will be tracked automatically. Run a backtest to see historical accuracy from the last 30 days.
-          </div>
-          <button onClick={runBacktest} disabled={backtesting} style={{
-            padding:"12px 24px", borderRadius:8, border:"none",
-            background:"#58a6ff", color:"#0d1117", cursor:"pointer", fontSize:14, fontWeight:700,
-          }}>
-            {backtesting ? "⏳ Syncing from engine..." : "� Sync from Engine"}
-          </button>
-        </div>
-      ) : (
-        <>
-          {/* Section nav */}
-          <div style={{ display:"flex", gap:4, marginBottom:24, background:"#161b22", padding:4, borderRadius:8, width:"fit-content" }}>
-            {(["overview","breakdown","history"] as const).map(s => (
-              <button key={s} onClick={() => setSection(s)} style={{
-                padding:"6px 16px", borderRadius:6, border:"none",
-                background: activeSection===s ? "#21262d" : "transparent",
-                color: activeSection===s ? "#e6edf3" : "#8b949e",
-                cursor:"pointer", fontSize:13, fontWeight: activeSection===s ? 600 : 400,
-                textTransform:"capitalize",
-              }}>{s}</button>
-            ))}
-          </div>
+      <div style={{ maxWidth:1200, margin:"0 auto", padding:"20px 24px 40px" }}>
 
-          {/* ── OVERVIEW ─────────────────────────────────────────────────── */}
-          {activeSection === "overview" && (
-            <div style={{ display:"flex", flexDirection:"column", gap:20 }}>
+        {/* ── NO DATA STATE ──────────────────────────────────────────────── */}
+        {noData ? (
+          <div style={{ textAlign:"center", padding:"80px 20px", animation:"fadeIn .4s ease" }}>
+            <div style={{ fontSize:72, opacity:.25, marginBottom:20 }}>📊</div>
+            <div style={{ fontSize:22, fontWeight:800, marginBottom:10 }}>No Performance Data Yet</div>
+            <div style={{ fontSize:14, color:"#8b949e", maxWidth:380, margin:"0 auto 28px", lineHeight:1.6 }}>
+              Signals are tracked automatically as they fire. Sync from the engine to import historical accuracy data.
+            </div>
+            <button onClick={runSync} disabled={syncing} style={{
+              padding:"12px 28px", borderRadius:8, border:"none",
+              background:"linear-gradient(135deg,#58a6ff,#388bfd)",
+              color:"#0d1117", cursor:"pointer", fontSize:14, fontWeight:800,
+              boxShadow:"0 4px 20px rgba(88,166,255,.3)",
+            }}>
+              {syncing ? "⏳ Syncing…" : "⟳ Sync from Engine"}
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* ── SECTION TABS ─────────────────────────────────────────── */}
+            <div style={{ display:"flex", gap:3, marginBottom:24,
+              background:"#161b22", padding:4, borderRadius:9, width:"fit-content",
+              border:"1px solid #21262d" }}>
+              {(["overview","breakdown","history"] as SectionKey[]).map(s => (
+                <button key={s} className={`perf-tab-btn ${section===s ? "active" : "inactive"}`}
+                  onClick={() => setSection(s)}
+                  style={{ textTransform:"capitalize" }}>
+                  {{ overview:"📈 Overview", breakdown:"🔢 Breakdown", history:"📋 History" }[s]}
+                </button>
+              ))}
+            </div>
 
-              {/* ── Python Engine Live Stats ── */}
-              {engineStats && (
+            {/* ════════════════════════════════════════════════════════════
+                OVERVIEW
+            ════════════════════════════════════════════════════════════ */}
+            {section === "overview" && (
+              <div style={{ display:"flex", flexDirection:"column", gap:18, animation:"fadeIn .3s ease" }}>
+
+                {/* ── Data source indicator (single line, no duplicate stats) ── */}
                 <div style={{
-                  background:"rgba(38,166,154,0.08)", border:"1px solid rgba(38,166,154,0.3)",
-                  borderRadius:10, padding:"14px 18px",
+                  display:"flex", alignItems:"center", gap:8,
+                  padding:"8px 14px", borderRadius:8,
+                  background: engineOnline ? "rgba(63,185,80,.06)" : "rgba(88,166,255,.06)",
+                  border:`1px solid ${engineOnline ? "rgba(63,185,80,.2)" : "rgba(88,166,255,.2)"}`,
                 }}>
-                  <div style={{ fontSize:11, color:"#26a69a", fontWeight:700, textTransform:"uppercase", letterSpacing:"0.6px", marginBottom:10 }}>
-                    🐍 Python Engine — RSI Confluence + EMA200 + Trailing Stop (Live)
-                  </div>
-                  <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(120px, 1fr))", gap:12 }}>
-                    {[
-                      { label:"Total",         value: engineStats.total },
-                      { label:"Wins",          value: engineStats.wins,           color:"#26a69a" },
-                      { label:"Losses",        value: engineStats.losses,         color:"#ef5350" },
-                      { label:"Pending",       value: engineStats.pending ?? 0,   color:"#58a6ff" },
-                      { label:"Win Rate",      value: `${engineStats.win_rate}%`, color: engineStats.win_rate >= 50 ? "#26a69a" : "#ff9800" },
-                      { label:"Avg R:R Win",   value: `1:${engineStats.avg_rr_win}`,  color:"#26a69a" },
-                      { label:"Profit Factor", value: engineStats.profit_factor,  color: engineStats.profit_factor >= 1 ? "#26a69a" : "#ef5350" },
-                    ].map(({ label, value, color }) => (
-                      <div key={label}>
-                        <div style={{ fontSize:10, color:"#484f58", marginBottom:3 }}>{label}</div>
-                        <div style={{ fontSize:18, fontWeight:800, color: color ?? "#e6edf3" }}>{value}</div>
+                  <span className="glowing-dot" style={{
+                    background: engineOnline ? "#3fb950" : "#58a6ff",
+                    boxShadow: engineOnline ? "0 0 5px #3fb950" : "none",
+                  }} />
+                  <span style={{ fontSize:11, color: engineOnline ? "#3fb950" : "#58a6ff", fontWeight:700 }}>
+                    {engineOnline
+                      ? "📡 Live data from Python Engine — RSI Confluence + EMA200 + Trailing Stop"
+                      : "⚠ Engine offline — showing locally cached data (may be incomplete)"}
+                  </span>
+                </div>
+
+                {/* ── Hero stats row ── */}
+                <div style={{ display:"grid", gridTemplateColumns:"220px 1fr", gap:14 }}>
+
+                  {/* Big win rate card with circular gauge */}
+                  <div className="perf-card" style={{
+                    padding:"22px", textAlign:"center",
+                    background: winRateGradient(stats!.winRate),
+                    border:`1px solid ${winRateColor(stats!.winRate)}44`,
+                    boxShadow:`0 0 28px ${winRateColor(stats!.winRate)}18`,
+                    display:"flex", flexDirection:"column", alignItems:"center", gap:12,
+                  }}>
+                    <CircularProgress
+                      value={stats!.winRate} size={110} stroke={9}
+                      color={winRateColor(stats!.winRate)} label="WIN RATE"
+                    />
+                    <div>
+                      <div style={{ fontSize:13, fontWeight:700, color:winRateColor(stats!.winRate) }}>
+                        {stats!.winRate >= 65 ? "🔥 Excellent" : stats!.winRate >= 50 ? "📊 Good" : "⚠ Needs Work"}
                       </div>
-                    ))}
+                      <div style={{ fontSize:11, color:"#8b949e", marginTop:3 }}>
+                        {stats!.wins}W · {stats!.losses}L · {stats!.pending}P
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Grid of stats */}
+                  <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:10 }}>
+                    <StatCard icon="📡" label="Total Signals" value={stats!.totalSignals}
+                      sub={`${stats!.pending} pending · ${stats!.expired} expired`} />
+                    <StatCard icon="🎯" label="R:R Target"   value={`1:${stats!.avgRRTarget}`}   sub="avg planned at entry"  />
+                    <StatCard icon="💰" label="R:R Achieved" value={`1:${stats!.avgRRAchieved}`} sub="avg with trailing stop" color="#3fb950" />
+                    <StatCard icon="⚡" label="Profit Factor" value={stats!.profitFactor}
+                      sub="total wins ÷ losses (R)"
+                      color={stats!.profitFactor >= 1.5 ? "#3fb950" : stats!.profitFactor >= 1 ? "#d29922" : "#f85149"}
+                      gradient={stats!.profitFactor >= 1.5 ? "linear-gradient(135deg,#0a1f0d,#0d2615)" : undefined} />
+                    <StatCard icon="🧠" label="Avg Confidence" value={`${stats!.avgConfidence}%`} sub="signal quality score" />
+                    <div className="perf-card" style={{ padding:"16px 18px" }}>
+                      <div style={{ fontSize:11, color:"#8b949e", textTransform:"uppercase", letterSpacing:".7px", marginBottom:10 }}>
+                        🏆 Best Performer
+                      </div>
+                      <div style={{ fontSize:16, fontWeight:800, color:"#ffd700", marginBottom:3 }}>
+                        {stats!.bestPair.replace("USDT","")}
+                      </div>
+                      <div style={{ fontSize:11, color:"#8b949e" }}>
+                        {stats!.bestTimeframe.toUpperCase()} · {stats!.bestTier}
+                      </div>
+                    </div>
                   </div>
                 </div>
-              )}
 
-              {/* Top stats row */}
-              <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(160px, 1fr))", gap:12 }}>
-                <StatCard large label="Win Rate"
-                  value={`${stats!.winRate}%`}
-                  sub={`${stats!.wins}W / ${stats!.losses}L`}
-                  color={winRateColor(stats!.winRate)} />
-                <StatCard label="Total Signals"     value={stats!.totalSignals}  sub={`${stats!.pending} pending`} />
-                <StatCard label="Avg R:R Target"    value={`1:${stats!.avgRRTarget}`}   sub="planned at entry" />
-                <StatCard label="Avg R:R Achieved"  value={`1:${stats!.avgRRAchieved}`} sub="actual w/ trailing" color="#26a69a" />
-                <StatCard label="Profit Factor"     value={stats!.profitFactor}  sub="wins / losses (R)" color={stats!.profitFactor >= 1.5 ? "#26a69a" : "#ef5350"} />
-                <StatCard label="Avg Confidence"    value={`${stats!.avgConfidence}%`}  sub="signal score" />
-              </div>
-
-              {/* Best performers */}
-              <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12 }}>
-                {[
-                  { label:"🏆 Best Pair",        value: stats!.bestPair.replace("USDT","") },
-                  { label:"⏱ Best Timeframe",    value: stats!.bestTimeframe.toUpperCase() },
-                  { label:"💎 Best Tier",         value: stats!.bestTier },
-                ].map(({ label, value }) => (
-                  <div key={label} style={{ background:"#1c2128", border:"1px solid #30363d", borderRadius:10, padding:"14px 18px" }}>
-                    <div style={{ fontSize:11, color:"#8b949e", marginBottom:6 }}>{label}</div>
-                    <div style={{ fontSize:20, fontWeight:800, color:"#ffd700" }}>{value}</div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Equity curve */}
-              <div style={{ background:"#1c2128", border:"1px solid #30363d", borderRadius:10, padding:"16px 20px" }}>
-                <div style={{ fontSize:12, fontWeight:700, color:"#8b949e", textTransform:"uppercase", letterSpacing:"0.6px", marginBottom:12 }}>
-                  Cumulative R Equity Curve
+                {/* ── Status breakdown pills ── */}
+                <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:10 }}>
+                  {[
+                    { label:"Wins",    value:stats!.wins,    icon:"✅", col:"#3fb950", bg:"rgba(63,185,80,.08)",  border:"rgba(63,185,80,.2)"  },
+                    { label:"Losses",  value:stats!.losses,  icon:"❌", col:"#f85149", bg:"rgba(248,81,73,.08)", border:"rgba(248,81,73,.2)"  },
+                    { label:"Pending", value:stats!.pending, icon:"⏳", col:"#58a6ff", bg:"rgba(88,166,255,.07)",border:"rgba(88,166,255,.2)" },
+                    { label:"Expired", value:stats!.expired, icon:"💤", col:"#8b949e", bg:"rgba(72,79,88,.12)",  border:"rgba(72,79,88,.3)"   },
+                  ].map(({ label, value, icon, col, bg, border }) => (
+                    <div key={label} style={{ background:bg, border:`1px solid ${border}`,
+                      borderRadius:10, padding:"14px 16px", textAlign:"center" }}>
+                      <div style={{ fontSize:11, marginBottom:5 }}>{icon} {label}</div>
+                      <div style={{ fontSize:30, fontWeight:900, color:col, lineHeight:1 }}>{value}</div>
+                    </div>
+                  ))}
                 </div>
-                <EquityCurve data={stats!.equityCurve} />
-              </div>
 
-              {/* Status breakdown */}
-              <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:8 }}>
-                {([
-                  { label:"✅ Wins",    value: stats!.wins,    color:"#26a69a" },
-                  { label:"❌ Losses",  value: stats!.losses,  color:"#ef5350" },
-                  { label:"⏳ Pending", value: stats!.pending, color:"#58a6ff" },
-                  { label:"⏱ Expired", value: stats!.expired, color:"#484f58" },
-                ]).map(({ label, value, color }) => (
-                  <div key={label} style={{ background:"#1c2128", border:"1px solid #30363d", borderRadius:8, padding:"12px 14px", textAlign:"center" }}>
-                    <div style={{ fontSize:22, fontWeight:800, color }}>{value}</div>
-                    <div style={{ fontSize:11, color:"#8b949e", marginTop:2 }}>{label}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* ── BREAKDOWN ────────────────────────────────────────────────── */}
-          {activeSection === "breakdown" && (
-            <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(320px, 1fr))", gap:16 }}>
-              <BreakdownTable title="By Pair" data={stats!.byPair}
-                labelMap={Object.fromEntries(Object.keys(stats!.byPair).map(k => [k, k.replace("USDT","") + "/USDT"]))} />
-              <BreakdownTable title="By Timeframe" data={stats!.byTimeframe} />
-              <BreakdownTable title="By Tier" data={stats!.byTier} />
-              <BreakdownTable title="By Direction" data={stats!.byType} />
-            </div>
-          )}
-
-          {/* ── HISTORY ──────────────────────────────────────────────────── */}
-          {activeSection === "history" && (
-            <div>
-              {/* Filters + search */}
-              <div style={{ display:"flex", gap:8, marginBottom:16, flexWrap:"wrap", alignItems:"center" }}>
-                <input
-                  placeholder="Search pair or type..."
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  style={{ padding:"6px 12px", background:"#1c2128", border:"1px solid #30363d", borderRadius:6,
-                    color:"#e6edf3", fontSize:13, outline:"none", width:200 }}
-                />
-                {(["ALL","WIN","LOSS","PENDING","EXPIRED"] as FilterType[]).map(f => (
-                  <button key={f} onClick={() => setFilter(f)} style={{
-                    padding:"5px 12px", borderRadius:6, border:"1px solid " + (filter===f ? "#58a6ff" : "#30363d"),
-                    background: filter===f ? "rgba(88,166,255,0.12)" : "#1c2128",
-                    color: filter===f ? "#58a6ff" : "#8b949e",
-                    cursor:"pointer", fontSize:12, fontWeight: filter===f ? 700 : 400,
-                  }}>{f}</button>
-                ))}
-                <span style={{ marginLeft:"auto", fontSize:12, color:"#484f58" }}>
-                  {filtered.length} signals
-                </span>
-              </div>
-
-              {/* Table */}
-              <div style={{ overflowX:"auto", borderRadius:10, border:"1px solid #30363d" }}>
-                <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
-                  <thead>
-                    <tr style={{ background:"#161b22", borderBottom:"1px solid #30363d" }}>
-                      {[
-                        { key:"pair" as SortKey, label:"Direction" },
-                        { key:"pair" as SortKey, label:"Pair" },
-                        { key:null, label:"TF" },
-                        { key:null, label:"Tier" },
-                        { key:null, label:"Status" },
-                        { key:null, label:"Entry" },
-                        { key:null, label:"SL" },
-                        { key:null, label:"TP" },
-                        { key:null, label:"Trail @" },
-                        { key:null, label:"Target R:R" },
-                        { key:"rr" as SortKey, label:"Result" },
-                        { key:"conf" as SortKey, label:"Conf%" },
-                        { key:"time" as SortKey, label:"Age" },
-                        { key:null, label:"Source" },
-                        { key:null, label:"" },
-                      ].map(({ key, label }, i) => (
-                        <th key={i} onClick={() => key && toggleSort(key)}
-                          style={{ padding:"10px 12px", textAlign:"left", fontSize:11,
-                            color: key && sortKey===key ? "#58a6ff" : "#484f58",
-                            fontWeight:600, cursor: key ? "pointer" : "default",
-                            whiteSpace:"nowrap", userSelect:"none" }}>
-                          {label}{key && sortKey===key ? (sortDir==="desc"?" ↓":" ↑") : ""}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.length === 0 ? (
-                      <tr><td colSpan={15} style={{ padding:32, textAlign:"center", color:"#484f58", fontSize:13 }}>
-                        No signals match your filter
-                      </td></tr>
-                    ) : (
-                      filtered.map((o, i) => <HistoryRow key={o.signal.id} o={o} idx={i} />)
+                {/* ── Equity curve ── */}
+                <div className="perf-card" style={{ padding:"18px 22px" }}>
+                  <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:14 }}>
+                    <div>
+                      <div style={{ fontSize:12, fontWeight:700, color:"#8b949e", textTransform:"uppercase", letterSpacing:".6px" }}>
+                        Cumulative R Equity Curve
+                      </div>
+                      <div style={{ fontSize:11, color:"#484f58", marginTop:2 }}>
+                        Each point = a resolved signal · Y axis in R units
+                      </div>
+                    </div>
+                    {stats!.equityCurve.length > 0 && (
+                      <div style={{
+                        fontSize:22, fontWeight:900,
+                        color: stats!.equityCurve[stats!.equityCurve.length-1].cumR >= 0 ? "#3fb950" : "#f85149",
+                      }}>
+                        {stats!.equityCurve[stats!.equityCurve.length-1].cumR >= 0 ? "+" : ""}
+                        {stats!.equityCurve[stats!.equityCurve.length-1].cumR.toFixed(2)}R
+                      </div>
                     )}
-                  </tbody>
-                </table>
+                  </div>
+                  <EquityCurve data={stats!.equityCurve} />
+                </div>
+
               </div>
-            </div>
-          )}
-        </>
-      )}
+            )}
+
+            {/* ════════════════════════════════════════════════════════════
+                BREAKDOWN
+            ════════════════════════════════════════════════════════════ */}
+            {section === "breakdown" && (
+              <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(300px,1fr))", gap:14, animation:"fadeIn .3s ease" }}>
+                <BreakdownTable icon="🪙" title="By Pair"      data={stats!.byPair}
+                  labelMap={Object.fromEntries(Object.keys(stats!.byPair).map(k => [k, k.replace("USDT","") + "/USDT"]))} />
+                <BreakdownTable icon="⏱" title="By Timeframe" data={stats!.byTimeframe} />
+                <BreakdownTable icon="💎" title="By Tier"      data={stats!.byTier} />
+                <BreakdownTable icon="📊" title="By Direction" data={stats!.byType} />
+              </div>
+            )}
+
+            {/* ════════════════════════════════════════════════════════════
+                HISTORY
+            ════════════════════════════════════════════════════════════ */}
+            {section === "history" && (
+              <div style={{ animation:"fadeIn .3s ease" }}>
+
+                {/* Filter bar */}
+                <div style={{ display:"flex", gap:6, marginBottom:14, flexWrap:"wrap", alignItems:"center" }}>
+                  <div style={{ position:"relative" }}>
+                    <input
+                      type="text"
+                      placeholder="🔍 Search pair or direction…"
+                      value={search}
+                      onChange={e => setSearch(e.target.value)}
+                      style={{ padding:"7px 12px", paddingLeft:14,
+                        background:"#161b22", border:"1px solid #30363d", borderRadius:7,
+                        color:"#e6edf3", fontSize:12, outline:"none", width:210 }}
+                    />
+                  </div>
+
+                  {(["ALL","WIN","LOSS","PENDING","EXPIRED"] as FilterType[]).map(f => {
+                    const cfg = FILTER_CFG[f];
+                    const active = filter === f;
+                    return (
+                      <button key={f} className="perf-filter-btn" onClick={() => setFilter(f)}
+                        style={{
+                          color: active ? cfg.color : "#8b949e",
+                          borderColor: active ? cfg.border : "#30363d",
+                          background: active ? cfg.activeBg : "transparent",
+                        }}>
+                        {cfg.icon} {cfg.label}
+                        <span style={{ marginLeft:5, fontSize:10, opacity:.7 }}>({filterCounts[f]})</span>
+                      </button>
+                    );
+                  })}
+
+                  <span style={{ marginLeft:"auto", fontSize:11, color:"#484f58" }}>
+                    Showing {filtered.length} signal{filtered.length !== 1 ? "s" : ""}
+                  </span>
+                </div>
+
+                {/* Table */}
+                <div style={{ overflowX:"auto", borderRadius:10, border:"1px solid #21262d" }}>
+                  <table style={{ width:"100%", borderCollapse:"collapse", fontSize:13 }}>
+                    <thead>
+                      <tr style={{ background:"#161b22", borderBottom:"1px solid #30363d" }}>
+                        {([
+                          { key:"pair" as SortKey, label:"Direction" },
+                          { key:"pair" as SortKey, label:"Pair"      },
+                          { key:null,              label:"TF"        },
+                          { key:null,              label:"Tier"      },
+                          { key:null,              label:"Status"    },
+                          { key:null,              label:"Entry"     },
+                          { key:null,              label:"SL"        },
+                          { key:null,              label:"TP"        },
+                          { key:null,              label:"R:R"       },
+                          { key:"rr" as SortKey,   label:"Achieved"  },
+                          { key:"conf" as SortKey, label:"Conf"      },
+                          { key:"time" as SortKey, label:"Age"       },
+                          { key:null,              label:"Source"    },
+                          { key:null,              label:""          },
+                        ]).map(({ key, label }, i) => (
+                          <th key={i} className={key ? "sort-th" : ""}
+                            onClick={() => key && toggleSort(key)}
+                            style={{ padding:"10px 12px", textAlign:"left", fontSize:10,
+                              color: key && sortKey === key ? "#58a6ff" : "#8b949e",
+                              fontWeight:700, letterSpacing:".5px", textTransform:"uppercase" }}>
+                            {label}{key && sortKey === key ? (sortDir === "desc" ? " ↓" : " ↑") : ""}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered.length === 0 ? (
+                        <tr>
+                          <td colSpan={14} style={{ padding:"40px", textAlign:"center", color:"#484f58", fontSize:13 }}>
+                            <div style={{ fontSize:36, opacity:.3, marginBottom:8 }}>🔍</div>
+                            No signals match your filter
+                          </td>
+                        </tr>
+                      ) : (
+                        filtered.map((o, i) => <HistoryRow key={o.signal.id} o={o} idx={i} />)
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 };
