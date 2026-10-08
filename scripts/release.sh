@@ -66,25 +66,8 @@ mkdir -p "$RELEASES_DIR"
 XPI_NAME="crypto-signal-pro-${NEW_VERSION}.xpi"
 XPI_PATH="${RELEASES_DIR}/${XPI_NAME}"
 
-node node_modules/web-ext/bin/web-ext build \
-  --source-dir dist \
-  --artifacts-dir "$RELEASES_DIR" \
-  --filename "$XPI_NAME" \
-  --overwrite-dest \
-  2>&1 | grep -E "Your web extension|Packaged" | head -3
-
-# Rename if web-ext added its own name
-find "$RELEASES_DIR" -name "*.zip" -newer dist/manifest.json 2>/dev/null | while read f; do
-  mv "$f" "$XPI_PATH" 2>/dev/null || true
-done
-
-# Make sure we have the xpi
-if [ ! -f "$XPI_PATH" ]; then
-  # Try the default name
-  DEFAULT=$(ls "$RELEASES_DIR"/*.xpi "$RELEASES_DIR"/*.zip 2>/dev/null | head -1)
-  [ -n "$DEFAULT" ] && cp "$DEFAULT" "$XPI_PATH"
-fi
-
+# Package from dist/ root so manifest.json is at zip root (Firefox requires this)
+cd dist && zip -r "../${XPI_PATH}" . -x "*.map" -q && cd ..
 echo "    XPI: $XPI_PATH ($(du -sh "$XPI_PATH" 2>/dev/null | cut -f1))"
 
 
@@ -164,6 +147,8 @@ echo "    Copied to: $HOME/.mozilla/extensions/${EXT_ID}.xpi"
 # Also copy to ALL Firefox profiles to ensure update reaches every window
 for PROF_DIR in "$HOME"/.mozilla/firefox/*.default-esr "$HOME"/.mozilla/firefox/*.default; do
   if [ -d "$PROF_DIR/extensions" ]; then
+    # Remove extracted folder so Firefox can't read stale cached version
+    rm -rf "$PROF_DIR/extensions/${EXT_ID}"
     cp "$XPI_PATH" "$PROF_DIR/extensions/${EXT_ID}.xpi"
     echo "    Copied to profile: $(basename $PROF_DIR)"
   fi
