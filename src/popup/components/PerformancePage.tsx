@@ -542,7 +542,11 @@ type FilterType = "ALL" | "WIN" | "LOSS" | "PENDING" | "EXPIRED";
 type SortKey    = "time" | "rr" | "conf" | "pair";
 type SectionKey = "overview" | "breakdown" | "history";
 
-const PYTHON_ENGINE_URL = "http://localhost:8732";
+const PYTHON_ENGINE_URL  = "http://localhost:8732";
+const RAILWAY_ENGINE_URL = "https://crypto-signal-engine-production-a5bd.up.railway.app";
+
+// ── Source type ───────────────────────────────────────────────────────────────
+type BoardSource = "local" | "railway";
 
 const FILTER_CFG: Record<FilterType,{ icon:string; label:string; color:string; border:string; activeBg:string }> = {
   ALL:     { icon:"🔵", label:"All",     color:"#58a6ff", border:"rgba(88,166,255,.4)",  activeBg:"rgba(88,166,255,.12)"  },
@@ -654,27 +658,37 @@ const PerformancePage: React.FC = () => {
   const [search,      setSearch]      = useState("");
   const [section,     setSection]     = useState<SectionKey>("overview");
   const [engineOnline,setEngineOnline]= useState(false);
+  // ── Source selector — which engine's board to show ────────────────────────
+  const [boardSource, setBoardSource] = useState<BoardSource>("local");
+  const [railwayStatus, setRailwayStatus] = useState<"unknown"|"online"|"offline">("unknown");
 
   const load = useCallback(async () => {
     try {
+      const engineUrl = boardSource === "railway" ? RAILWAY_ENGINE_URL : PYTHON_ENGINE_URL;
+
       // ── PRIMARY: Python engine is the single source of truth ─────────────
       // Engine DB has ALL resolved signals including ones that closed before
       // the extension's 5s poll window. Extension local tracker misses these.
       let loaded = false;
       try {
-        const r = await fetch(`${PYTHON_ENGINE_URL}/performance`, { signal: AbortSignal.timeout(4000) });
+        const r = await fetch(`${engineUrl}/performance`, { signal: AbortSignal.timeout(boardSource === "railway" ? 8000 : 4000) });
         if (r.ok) {
           const data = await r.json();
           const { stats, outcomes } = buildStatsFromEngine(data);
           setStats(stats);
           setOutcomes(outcomes);
           setEngineOnline(true);
+          if (boardSource === "railway") setRailwayStatus("online");
           loaded = true;
         }
-      } catch { setEngineOnline(false); }
+      } catch {
+        setEngineOnline(false);
+        if (boardSource === "railway") setRailwayStatus("offline");
+      }
 
       // ── FALLBACK: extension local tracker if engine offline ───────────────
-      if (!loaded) {
+      // Only fallback for local mode — Railway offline means no data, don't mix sources
+      if (!loaded && boardSource === "local") {
         const resp = await browser.runtime.sendMessage({ type: "GET_PERFORMANCE" }) as any;
         if (resp?.stats)    setStats(resp.stats);
         if (resp?.outcomes) setOutcomes(resp.outcomes);
@@ -687,6 +701,7 @@ const PerformancePage: React.FC = () => {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { setLoading(true); setStats(null); setOutcomes([]); load(); }, [boardSource]);
 
   const runSync = async () => {
     setSyncing(true); setSyncResult("⏳ Syncing from Python engine…");
@@ -746,6 +761,23 @@ const PerformancePage: React.FC = () => {
 
   const noData = !stats || stats.totalSignals === 0;
 
+  // ── Railway offline banner ────────────────────────────────────────────────
+  const RailwayOfflineBanner = boardSource === "railway" && railwayStatus === "offline" ? (
+    <div style={{
+      margin:"16px 24px 0",
+      padding:"10px 16px",
+      background:"rgba(248,81,73,.08)", border:"1px solid rgba(248,81,73,.25)",
+      borderRadius:8, fontSize:12, color:"#f85149", display:"flex", alignItems:"center", gap:8
+    }}>
+      <span>🚂</span>
+      <span>Railway engine offline — signals from cloud not available. <strong>Local board is unaffected.</strong></span>
+      <button onClick={() => setBoardSource("local")} style={{
+        marginLeft:"auto", padding:"3px 10px", borderRadius:6, border:"1px solid rgba(248,81,73,.4)",
+        background:"transparent", color:"#f85149", cursor:"pointer", fontSize:11, fontWeight:700
+      }}>Switch to Local</button>
+    </div>
+  ) : null;
+
   // ── Win/Loss counts for filter badges ────────────────────────────────────
   const filterCounts: Record<FilterType,number> = {
     ALL:     outcomes.length,
@@ -784,17 +816,63 @@ const PerformancePage: React.FC = () => {
           </div>
 
           {/* Engine status pill */}
-          <div style={{ display:"flex", alignItems:"center", gap:6,
-            background: engineOnline ? "rgba(63,185,80,.08)" : "rgba(248,81,73,.08)",
-            border:`1px solid ${engineOnline ? "rgba(63,185,80,.3)" : "rgba(248,81,73,.3)"}`,
-            borderRadius:20, padding:"4px 12px 4px 8px" }}>
-            <span className="glowing-dot"
-              style={{ background: engineOnline ? "#3fb950" : "#f85149",
-                boxShadow: engineOnline ? "0 0 6px #3fb950" : "none" }} />
-            <span style={{ fontSize:11, fontWeight:700,
-              color: engineOnline ? "#3fb950" : "#f85149" }}>
-              {engineOnline ? "Engine Online" : "Engine Offline"}
-            </span>
+          <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+
+            {/* ── Source toggle: Local / Railway ── */}
+            <div style={{
+              display:"flex", alignItems:"center", gap:2,
+              background:"#161b22", border:"1px solid #30363d",
+              borderRadius:20, padding:3,
+            }}>
+              {(["local","railway"] as BoardSource[]).map(src => {
+                const active = boardSource === src;
+                const isRailway = src === "railway";
+                const railOffline = isRailway && railwayStatus === "offline";
+                return (
+                  <button
+                    key={src}
+                    onClick={() => setBoardSource(src)}
+                    title={isRailway ? "Railway cloud engine (24h performance)" : "Local engine"}
+                    style={{
+                      padding:"4px 12px", borderRadius:16, border:"none",
+                      fontSize:11, fontWeight:700, cursor:"pointer",
+                      background: active ? (isRailway ? "rgba(130,100,255,0.25)" : "rgba(88,166,255,0.2)") : "transparent",
+                      color: active
+                        ? (isRailway ? "#a78bfa" : "#58a6ff")
+                        : "#8b949e",
+                      transition:"all .15s",
+                      opacity: railOffline ? 0.5 : 1,
+                    }}
+                  >
+                    {isRailway ? "🚂 Railway" : "💻 Local"}
+                    {isRailway && railwayStatus === "online" && (
+                      <span style={{ marginLeft:5, width:6, height:6, borderRadius:"50%",
+                        background:"#a78bfa", display:"inline-block",
+                        boxShadow:"0 0 5px #a78bfa" }} />
+                    )}
+                    {isRailway && railwayStatus === "offline" && (
+                      <span style={{ marginLeft:5, fontSize:9, color:"#f85149" }}>✕</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Engine status pill */}
+            <div style={{ display:"flex", alignItems:"center", gap:6,
+              background: engineOnline ? "rgba(63,185,80,.08)" : "rgba(248,81,73,.08)",
+              border:`1px solid ${engineOnline ? "rgba(63,185,80,.3)" : "rgba(248,81,73,.3)"}`,
+              borderRadius:20, padding:"4px 12px 4px 8px" }}>
+              <span className="glowing-dot"
+                style={{ background: engineOnline ? "#3fb950" : "#f85149",
+                  boxShadow: engineOnline ? "0 0 6px #3fb950" : "none" }} />
+              <span style={{ fontSize:11, fontWeight:700,
+                color: engineOnline ? "#3fb950" : "#f85149" }}>
+                {boardSource === "railway"
+                  ? (engineOnline ? "Railway Live" : "Railway Offline")
+                  : (engineOnline ? "Engine Online" : "Engine Offline")}
+              </span>
+            </div>
           </div>
 
           {/* Action buttons */}
@@ -824,6 +902,9 @@ const PerformancePage: React.FC = () => {
       </div>
 
       {/* ── SYNC RESULT TOAST ─────────────────────────────────────────────── */}
+      {/* ── RAILWAY OFFLINE BANNER ──────────────────────────────────────── */}
+      {RailwayOfflineBanner}
+
       {syncResult && (
         <div style={{ maxWidth:1200, margin:"12px auto 0", padding:"0 24px" }}>
           <div style={{ background:"#1c2128", border:"1px solid #30363d",
