@@ -193,10 +193,37 @@ const CANDLE_SECS: Record<Timeframe, number> = {
 };
 
 // ── Sound alerts ─────────────────────────────────────────────────────────────
-// Background scripts can't play audio — store pending sound in storage,
-// popup picks it up and plays via Web Audio API
+// MV2 background pages CAN use Web Audio API directly.
+// Also store in pendingSound so popup can play speech synthesis when open.
 function requestSound(type: 'long' | 'short' | 'urgent'): void {
+  // Store for popup speech synthesis (plays when popup is open)
   browser.storage.local.set({ pendingSound: { type, ts: Date.now() } }).catch(() => {});
+
+  // Also play audio tones directly in background (works even when popup is closed)
+  try {
+    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const playTone = (freq: number, start: number, dur: number, vol = 0.4) => {
+      const osc  = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.frequency.value = freq; osc.type = 'sine';
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(vol, start + 0.02);
+      gain.gain.linearRampToValueAtTime(0,   start + dur);
+      osc.start(start); osc.stop(start + dur + 0.05);
+    };
+    const t = ctx.currentTime;
+    if (type === 'urgent') {
+      playTone(880, t+0.00, 0.15, 0.6); playTone(660, t+0.18, 0.15, 0.6);
+      playTone(880, t+0.36, 0.15, 0.6); playTone(660, t+0.54, 0.15, 0.6);
+      playTone(880, t+0.72, 0.25, 0.6);
+    } else if (type === 'long') {
+      playTone(523, t+0.00, 0.15); playTone(659, t+0.18, 0.15); playTone(784, t+0.36, 0.25);
+    } else {
+      playTone(784, t+0.00, 0.15); playTone(659, t+0.18, 0.15); playTone(523, t+0.36, 0.25);
+    }
+    setTimeout(() => ctx.close(), 2000);
+  } catch { /* audio not available in this context */ }
 }
 
 function emitSignal(sig: Signal): void {
@@ -512,12 +539,10 @@ async function runBacktest(): Promise<{ added: number }> {
     };
 
     const recent = data.recent ?? [];
-    const MIN_CONF = _settings.confidenceThreshold > 0 ? _settings.confidenceThreshold : 70;
+    // Don't filter by user confidence threshold here — engine already filtered at source
+    // This was causing resolved signals to be invisible on performance board
 
     for (const row of recent) {
-      // Skip below confidence threshold — respects user settings
-      if ((row.confidence ?? 0) < MIN_CONF) continue;
-
       // Skip if already tracked
       if (signalOutcomes.some(o => o.signal.id === row.id)) continue;
 
@@ -688,25 +713,39 @@ async function fetchPythonSignals(): Promise<void> {
     clearTimeout(timer);
     if (!resp.ok) return;
     const data = await resp.json() as { signals: Signal[] };
-    const newSignals = data.signals ?? [];
+    const engineSignals = data.signals ?? [];
 
-    for (const sig of newSignals) {
-      // Only emit signals we haven't seen before
+    // ── Sync: remove stale signals that engine no longer has as PENDING ──────
+    // This fixes the "APT still showing" bug — old cached signals get cleared
+    const engineIds = new Set(engineSignals.map(s => s.id));
+    const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+    const now = Date.now();
+
+    // Keep signals that are: (a) still in engine, OR (b) resolved WIN/LOSS, OR (c) recent (<7d)
+    recentSignals = recentSignals.filter(s => {
+      const age = now - s.timestamp;
+      const inEngine = engineIds.has(s.id);
+      const resolved = (s as any).status === 'WIN' || (s as any).status === 'LOSS';
+      const fresh = age < MAX_AGE_MS;
+      return inEngine || resolved || fresh;
+    });
+
+    // ── Emit new signals from engine ──────────────────────────────────────────
+    for (const sig of engineSignals) {
       if (lastPythonSignalIds.has(sig.id)) continue;
-      // Don't pre-filter by confidence — engine already applies its own threshold.
-      // Let the popup display all signals the engine decided to emit.
       lastPythonSignalIds.add(sig.id);
-      // Keep set bounded
       if (lastPythonSignalIds.size > 200) {
         const first = lastPythonSignalIds.values().next().value;
         if (first) lastPythonSignalIds.delete(first);
       }
       emitSignal(sig);
-      // Also sync ALL signals (incl. PENDING) into performance outcomes immediately
       runBacktest().catch(() => {});
     }
+
+    // Save cleaned list
+    browser.storage.local.set({ recentSignals }).catch(() => {});
   } catch {
-    // Python engine not available — silent fail, use built-in engine
+    // Python engine not available — silent fail
   }
 }
 

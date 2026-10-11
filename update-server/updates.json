@@ -3,9 +3,9 @@
     "crypto-signal-pro@extension": {
       "updates": [
         {
-          "version": "1.2.7",
-          "update_link": "http://localhost:8731/releases/crypto-signal-pro-1.2.7.xpi",
-          "update_hash": "sha256:e2248feb1d73ae56992a0f11f58195acbbdf77febd161cb57c1feee886146640",
+          "version": "1.2.9",
+          "update_link": "http://localhost:8731/releases/crypto-signal-pro-1.2.9.xpi",
+          "update_hash": "sha256:8058fcca817dc5cdec3341f20cc4c60baebe6af5fa7cfd59ea9d5c22cdb6ed2c",
           "applications": {
             "gecko": {
               "strict_min_version": "109.0"
