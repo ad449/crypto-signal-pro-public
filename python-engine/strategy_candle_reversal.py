@@ -41,7 +41,7 @@ RSI_HI          = 38    # lowered from 48 (35-48 zone showed 45-47% WR)
 MIN_RR          = 1.5
 MAX_RR          = 4.0
 MAX_SL_PCT      = 0.035
-MIN_SL_PCT      = 0.002
+MIN_SL_PCT      = 0.010  # was 0.002 — raised to 1.0% to prevent wick stop-outs
 TRAIL_ACTIVATE_R = 1.5
 TRAIL_DISTANCE_R = 0.5
 
@@ -174,6 +174,12 @@ def compute_candle_reversal(candles: list, pair: str, timeframe: str,
     if sl_dist <= 0:
         return []
 
+    # Enforce minimum SL = 1.5×ATR to avoid wick stop-outs
+    min_sl = 1.5 * cur_atr
+    if sl_dist < min_sl:
+        sl      = close - min_sl
+        sl_dist = min_sl
+
     sl_pct = sl_dist / close
     if sl_pct < MIN_SL_PCT or sl_pct > MAX_SL_PCT:
         return []
@@ -246,8 +252,12 @@ def compute_candle_reversal(candles: list, pair: str, timeframe: str,
     elif rr >= 2.0:
         reasons.append(f'✅ Good R:R 1:{rr}')
 
-    trail_act = close + TRAIL_ACTIVATE_R * sl_dist
-    trail_gap = TRAIL_DISTANCE_R * sl_dist
+    # Dynamic trailing stop — adapts gap to current ATR to avoid wick stop-outs
+    from trail_engine import compute_dynamic_trail
+    trail = compute_dynamic_trail(candles, close, sl_price, is_long=True,
+                                  strategy='CANDLE_REVERSAL')
+    trail_act = trail['trailActivate']
+    trail_gap = trail['trailDistance']
 
     sig = {
         'id':            str(uuid.uuid4()),
@@ -264,8 +274,8 @@ def compute_candle_reversal(candles: list, pair: str, timeframe: str,
         'riskReward':    rr,
         'trailActivate': float(round(trail_act, 8)),
         'trailDistance': float(round(trail_gap, 8)),
-        'trailActivateR': TRAIL_ACTIVATE_R,
-        'trailDistanceR': TRAIL_DISTANCE_R,
+        'trailActivateR': trail['trailActivateR'],
+        'trailDistanceR': trail['trailDistanceR'],
         'timestamp':     int(time.time() * 1000),
         'candleTime':    candles[-1]['time'],
         'source':        'live',

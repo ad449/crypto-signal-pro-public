@@ -60,8 +60,8 @@ from typing import List, Dict, Optional, Tuple
 
 MIN_RR           = 2.5   # minimum R:R ratio
 MAX_RR           = 4.0   # cap R:R
-MIN_SL_PCT       = 0.003 # SL must be ≥ 0.3% from entry
-MAX_SL_PCT       = 0.025 # SL max 2.5% — realistic for 15m/30m ATR-based stops
+MIN_SL_PCT       = 0.010 # SL must be ≥ 1.0% from entry (was 0.3% — too tight, wick stops)
+MAX_SL_PCT       = 0.035 # SL max 3.5% — wider to accommodate ATR-based minimum
 
 # ── Trailing Stop Parameters ───────────────────────────────────────────────────
 # These are embedded in every signal so the extension UI can display them
@@ -79,9 +79,9 @@ TRAIL_DISTANCE_R  = 0.5    # trail 0.5R below peak — gives more room to breath
 # RSI thresholds — tightened based on data analysis:
 # RSI 15-25: 57-60% WR ✅  RSI 25-35: 43-47% WR ❌
 # Only enter when RSI is in the high-quality zone (≤ 28)
-RSI_EXTREME_OS   = 22   # Deeply oversold  → GOLDEN zone (was 25) — 60%+ WR
-RSI_STRONG_OS    = 26   # Strongly oversold → SILVER zone (was 30) — 57%+ WR
-RSI_OS           = 28   # Oversold          → entry threshold (was 33) — cuts 25-35 low WR zone
+RSI_EXTREME_OS   = 20   # Deeply oversold  → GOLDEN zone — 61%+ WR (data: RSI 20-25 best)
+RSI_STRONG_OS    = 23   # Strongly oversold → SILVER zone
+RSI_OS           = 25   # Oversold          → entry threshold — RSI 25-30 only 44% WR, cut it
 
 RSI_EXTREME_OB   = 78   # Deeply overbought → GOLDEN zone (was 75)
 RSI_STRONG_OB    = 72   # Strongly overbought → SILVER zone (was 70)
@@ -1066,6 +1066,14 @@ def compute_signals(candles: list, pair: str, timeframe: str,
         if sl_dist <= 0 or sl_dist > cur_atr * 4.0:
             continue
 
+        # ── Enforce minimum SL = 1.5×ATR to avoid wick stop-outs ────────────
+        # Data analysis: 88% of losses had SL < 1.5% — too tight for noise
+        min_sl_dist = 1.5 * cur_atr
+        if sl_dist < min_sl_dist:
+            # Widen SL to 1.5×ATR
+            sl = (close - min_sl_dist) if not is_sell else (close + min_sl_dist)
+            sl_dist = min_sl_dist
+
         # NEW: SL distance % filters — avoid noise stops and oversized positions
         sl_pct = sl_dist / close
         if sl_pct < MIN_SL_PCT:   continue  # SL too tight — will be wicked out by noise
@@ -1161,6 +1169,17 @@ def compute_signals(candles: list, pair: str, timeframe: str,
 
         confidence = min(int(score), 100)
 
+        # ── Dynamic trailing stop ─────────────────────────────────────────────
+        from trail_engine import compute_dynamic_trail
+        is_long_sig = not is_sell
+        _trail = compute_dynamic_trail(
+            candles[:i+1], close, sl,
+            is_long=is_long_sig,
+            strategy='RSI_REVERSAL'
+        )
+        _ta = _trail['trailActivate']
+        _tg = _trail['trailDistance']
+
         # EMA stack label
         e7   = talib.EMA(closes, timeperiod=7)[i]
         e100 = talib.EMA(closes, timeperiod=100)[i]
@@ -1185,11 +1204,11 @@ def compute_signals(candles: list, pair: str, timeframe: str,
             'stopLoss':      float(round(sl,    8)),
             'takeProfit':    float(round(tp,    8)),
             'riskReward':    rr,
-            # ── Trailing stop params (embedded so UI + extension can use them) ─
-            'trailActivate': float(round(close + TRAIL_ACTIVATE_R * sl_dist, 8)),  # price level
-            'trailDistance': float(round(TRAIL_DISTANCE_R * sl_dist, 8)),          # gap in price
-            'trailActivateR':TRAIL_ACTIVATE_R,
-            'trailDistanceR':TRAIL_DISTANCE_R,
+            # ── Dynamic trailing stop (ATR-based) ─────────────────────────────
+            'trailActivate': float(round(_ta, 8)),
+            'trailDistance': float(round(_tg, 8)),
+            'trailActivateR':_trail['trailActivateR'],
+            'trailDistanceR':_trail['trailDistanceR'],
             # ─────────────────────────────────────────────────────────────────
             'timestamp':     int(time.time() * 1000),
             'candleTime':    candles[-1]['time'],
