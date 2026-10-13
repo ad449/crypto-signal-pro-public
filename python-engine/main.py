@@ -36,6 +36,7 @@ from db import (init_db, save_signal, get_recent_signals,
                 cleanup_duplicates)
 from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DISTANCE_R
 from strategy_ema_pullback import compute_ema_pullback_signals
+from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
 from strategy_candle_reversal import compute_candle_reversal
 from trader import (execute_trade, test_connection, get_balance,
                     get_open_positions, cancel_all_orders)
@@ -170,11 +171,15 @@ TIMEFRAMES = ['15m', '30m', '1h', '4h', '6h']  # 15m scalping + 1h EMA PB (56.5%
 
 # Minimum confidence — data analysis shows 75-85% range has worst WR (38-49%)
 # Only allow: 70-75% (64.7% WR) OR 86%+ (60%+ WR) — skip the 75-85 dead zone
-MIN_CONFIDENCE    = 65   # absolute minimum — 65+ gives good signals
-# Conf dead zone REMOVED — ML now handles quality filtering per-signal
-# (Old 75-85% block was based on stale data before ML was added)
-BLOCK_CONF_LO     = 0    # disabled
-BLOCK_CONF_HI     = 0    # disabled
+MIN_CONFIDENCE    = 65   # absolute minimum
+# Confidence dead zone — data-proven: 75-85% conf = 46-48% WR on 1108 signals
+# Only 65-75% (67% WR) and 86%+ (55%+ WR) are worth trading
+BLOCK_CONF_LO     = 75   # block this range
+BLOCK_CONF_HI     = 85   # (75-85% = dead zone, statistically proven)
+
+# Per-TF ML thresholds — higher TFs have proven better signal quality
+# 4h/6h RSI = 62% WR, so lower bar; 15m/30m = 43% WR, so higher bar
+ML_THRESH = {'15m': 0.56, '30m': 0.54, '1h': 0.48, '4h': 0.44, '6h': 0.44}
 
 TF_TO_BINANCE = {
     '1m':'1m','5m':'5m','15m':'15m','30m':'30m',
@@ -899,12 +904,26 @@ def update_candle(pair: str, tf: str, candle: dict) -> bool:
 # Check BTC daily trend every 4 hours.
 # If BTC is below daily EMA20 → market is in downtrend → block ALL signals.
 _btc_trend_cache   = {'bullish': True, 'checked_at': 0, 'btc_price': 0,
-                       'ema20': 0, 'ema50': 0, 'reason': 'Not checked yet'}
-_BTC_TREND_TTL     = 4 * 3600   # re-check every 4 hours
-_BTC_MARGIN        = 0.01        # price must be 1% above EMA20 (not just barely above)
+                       'ema20': 0, 'ema50': 0, 'reason': 'Not checked yet',
+                       'ema200_slope': 0.0, 'adx': 0.0, 'regime': 'UNKNOWN'}
+_BTC_TREND_TTL     = 2 * 3600   # re-check every 2 hours (was 4h — too slow to react)
+_BTC_MARGIN        = 0.015       # price must be 1.5% above EMA20 (raised from 1% — tighter gate)
 
 async def update_btc_trend():
-    """Fetch BTC daily candles and check trend. Cache result for 4h."""
+    """
+    Fetch BTC 4h + daily candles and determine market regime.
+
+    Bullish criteria (ALL must pass — tightened from 3 → 5 checks):
+      1. Price > Daily EMA20 × 1.015   (1.5% margin — not just barely above)
+      2. Price > Daily EMA50           (macro uptrend)
+      3. Price > 4H EMA20 × 1.015     (medium-term structure)
+      4. Price > 4H EMA50             (4h trend — was missing, caused Oct-5 disaster)
+      5. Daily EMA200 slope ≥ -0.3%   (not in macro collapse)
+
+    Additional regime score stored in cache for EMA PB gate:
+      - adx_4h: ADX on 4h — if < 20, market is ranging (no trend, no pullbacks)
+      - ema200_slope: rate of change of daily EMA200 over 10 bars
+    """
     global _btc_trend_cache
     now = time.time()
     if now - _btc_trend_cache['checked_at'] < _BTC_TREND_TTL:
@@ -912,58 +931,89 @@ async def update_btc_trend():
 
     try:
         async with aiohttp.ClientSession() as session:
-            # Daily candles for long-term trend
-            url_d = 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60'
-            # 4h candles for medium-term trend
-            url_4h= 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=60'
+            url_d  = 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60'
+            url_4h = 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=100'
             async with session.get(url_d,  timeout=aiohttp.ClientTimeout(total=8)) as r1:
-                d_data  = await r1.json() if r1.status==200 else []
+                d_data  = await r1.json() if r1.status == 200 else []
             async with session.get(url_4h, timeout=aiohttp.ClientTimeout(total=8)) as r2:
-                h4_data = await r2.json() if r2.status==200 else []
+                h4_data = await r2.json() if r2.status == 200 else []
 
         if not d_data or not h4_data:
             return
 
-        closes_d  = np.array([float(c[4]) for c in d_data],  dtype=np.float64)
-        closes_4h = np.array([float(c[4]) for c in h4_data], dtype=np.float64)
+        closes_d   = np.array([float(c[4]) for c in d_data],  dtype=np.float64)
+        highs_4h   = np.array([float(c[2]) for c in h4_data], dtype=np.float64)
+        lows_4h    = np.array([float(c[3]) for c in h4_data], dtype=np.float64)
+        closes_4h  = np.array([float(c[4]) for c in h4_data], dtype=np.float64)
 
-        ema20_d   = talib.EMA(closes_d,  20)[-1]
-        ema50_d   = talib.EMA(closes_d,  50)[-1]
-        ema20_4h  = talib.EMA(closes_4h, 20)[-1]
-        ema50_4h  = talib.EMA(closes_4h, 50)[-1]
-        btc_price = float(closes_d[-1])
+        ema20_d    = talib.EMA(closes_d,  20)[-1]
+        ema50_d    = talib.EMA(closes_d,  50)[-1]
+        ema200_d_arr = talib.EMA(closes_d, 200)
+        ema200_d   = ema200_d_arr[-1]
+        ema20_4h   = talib.EMA(closes_4h, 20)[-1]
+        ema50_4h   = talib.EMA(closes_4h, 50)[-1]
+        btc_price  = float(closes_4h[-1])   # use latest 4h close (more current than daily)
 
-        # Require price > EMA20 daily by 1% margin (not just barely above)
-        above_daily_ema20 = btc_price > ema20_d * (1 + _BTC_MARGIN)
-        above_daily_ema50 = btc_price > ema50_d
-        above_4h_ema20    = btc_price > ema20_4h * (1 + _BTC_MARGIN)
+        # ADX on 4h — measures trend strength (>25 = trending, <20 = ranging)
+        adx_4h_arr = talib.ADX(highs_4h, lows_4h, closes_4h, timeperiod=14)
+        adx_4h     = float(adx_4h_arr[-1]) if not np.isnan(adx_4h_arr[-1]) else 20.0
 
-        # Bullish: must be above ALL three
-        bullish = above_daily_ema20 and above_daily_ema50 and above_4h_ema20
+        # EMA200 slope on daily (10-bar rate of change)
+        ema200_slope = 0.0
+        if len(ema200_d_arr) >= 12 and not np.isnan(ema200_d_arr[-11]):
+            ema200_slope = (ema200_d - ema200_d_arr[-11]) / ema200_d_arr[-11]  # % change
+
+        # ── Gate checks ──────────────────────────────────────────────────────
+        above_daily_ema20  = btc_price > ema20_d  * (1 + _BTC_MARGIN)  # check 1
+        above_daily_ema50  = btc_price > ema50_d                         # check 2
+        above_4h_ema20     = btc_price > ema20_4h * (1 + _BTC_MARGIN)  # check 3
+        above_4h_ema50     = btc_price > ema50_4h                        # check 4 (NEW)
+        ema200_not_crashing= ema200_slope >= -0.003                       # check 5 (NEW)
+
+        # Bullish = ALL 5 checks pass
+        bullish = (above_daily_ema20 and above_daily_ema50 and
+                   above_4h_ema20    and above_4h_ema50    and
+                   ema200_not_crashing)
+
+        # Regime label (used in EMA PB gate)
+        if bullish and adx_4h >= 22:
+            regime = 'TRENDING_BULL'
+        elif bullish:
+            regime = 'RANGING_BULL'   # bull but no strong trend = risky for PB longs
+        elif above_daily_ema20 or above_daily_ema50:
+            regime = 'WEAK_BULL'      # borderline — don't fire PB longs
+        else:
+            regime = 'BEAR'
 
         reason = (
             f"BTC ${btc_price:,.0f} | "
-            f"Daily EMA20=${ema20_d:,.0f} {'✅' if above_daily_ema20 else '❌'} | "
-            f"Daily EMA50=${ema50_d:,.0f} {'✅' if above_daily_ema50 else '❌'} | "
-            f"4H EMA20=${ema20_4h:,.0f} {'✅' if above_4h_ema20 else '❌'}"
+            f"D/EMA20=${ema20_d:,.0f}{'✅' if above_daily_ema20 else '❌'} | "
+            f"D/EMA50=${ema50_d:,.0f}{'✅' if above_daily_ema50 else '❌'} | "
+            f"4H/EMA20=${ema20_4h:,.0f}{'✅' if above_4h_ema20 else '❌'} | "
+            f"4H/EMA50=${ema50_4h:,.0f}{'✅' if above_4h_ema50 else '❌'} | "
+            f"EMA200slope={ema200_slope*100:.2f}%{'✅' if ema200_not_crashing else '❌'} | "
+            f"ADX={adx_4h:.1f} | Regime={regime}"
         )
 
         prev = _btc_trend_cache['bullish']
         _btc_trend_cache = {
-            'bullish':    bullish,
-            'checked_at': now,
-            'btc_price':  btc_price,
-            'ema20':      ema20_d,
-            'ema50':      ema50_d,
-            'reason':     reason,
+            'bullish':       bullish,
+            'checked_at':    now,
+            'btc_price':     btc_price,
+            'ema20':         ema20_d,
+            'ema50':         ema50_d,
+            'ema200_slope':  ema200_slope,
+            'adx':           adx_4h,
+            'regime':        regime,
+            'reason':        reason,
         }
 
         if bullish != prev:
-            status = '🟢 BULLISH — signals ENABLED' if bullish else '🔴 BEARISH — signals BLOCKED'
+            status = '🟢 BULLISH — LONG signals ENABLED' if bullish else '🔴 BEARISH — LONG signals PAUSED'
             log.info(f"[BTC TREND] Changed: {status}")
             log.info(f"[BTC TREND] {reason}")
         else:
-            log.debug(f"[BTC TREND] {'🟢 BULLISH' if bullish else '🔴 BEARISH'} | {reason}")
+            log.debug(f"[BTC TREND] Regime={regime} {'🟢' if bullish else '🔴'} | {reason}")
 
     except Exception as e:
         log.warning(f"BTC trend check failed: {e}")
@@ -972,7 +1022,7 @@ async def update_btc_trend():
 def _alert_signal(sig: dict, pair: str, tf: str):
     """Voice + desktop notification for any signal type. Uses espeak-ng + notify-send."""
     try:
-        import subprocess as _sp
+        import subprocess as _sp, os as _os
         direction  = 'Buy' if sig['type'] == 'LONG' else 'Sell'
         pair_clean = pair.replace('USDT', '')
         tier       = sig.get('tier', 'SILVER')
@@ -987,17 +1037,41 @@ def _alert_signal(sig: dict, pair: str, tf: str):
         else:
             msg = f"Alert. {direction} signal. {pair_clean} {tf}, {conf} percent. {strat_name}."
 
-        # Layer 1: espeak-ng voice
-        _sp.Popen(['espeak-ng', '-s', '140', '-p', '60', msg],
-                  stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+        # PulseAudio / PipeWire env — needed when running under systemd
+        uid  = _os.getuid()
+        env  = _os.environ.copy()
+        env.setdefault('PULSE_SERVER',  f'unix:/run/user/{uid}/pulse/native')
+        env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{uid}')
+        env.setdefault('DISPLAY', ':1')
+        env.setdefault('DBUS_SESSION_BUS_ADDRESS',
+                       f'unix:path=/run/user/{uid}/bus')
 
-        # Layer 2: desktop notification (15s display)
+        # Layer 1: voice — try spd-say first (reliable), fallback to espeak→pw-play
+        try:
+            # spd-say uses speech-dispatcher which handles audio routing automatically
+            _sp.Popen(['spd-say', '-r', '-10', '-p', '10', msg],
+                      stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, env=env)
+        except FileNotFoundError:
+            try:
+                # Fallback: espeak --stdout | pw-play (PipeWire direct)
+                espeak = _sp.Popen(
+                    ['espeak-ng', '-s', '140', '-p', '60', '--stdout', msg],
+                    stdout=_sp.PIPE, stderr=_sp.DEVNULL, env=env
+                )
+                _sp.Popen(['pw-play', '-'],
+                          stdin=espeak.stdout, stdout=_sp.DEVNULL,
+                          stderr=_sp.DEVNULL, env=env)
+                if espeak.stdout: espeak.stdout.close()
+            except Exception:
+                pass
+
+        # Layer 2: desktop notification
         icon    = '🚨' if is_urgent else ('📈' if sig['type']=='LONG' else '📉')
         title   = f'{icon} {sig["type"]} — {pair_clean} {tf} ({tier})'
         body    = f'{conf}% conf | RR 1:{rr} | {strat_name}\nEntry ${sig["entry"]} → TP ${sig["takeProfit"]}'
         urgency = 'critical' if is_urgent else 'normal'
         _sp.Popen(['notify-send', title, body, f'--urgency={urgency}', '--expire-time=20000'],
-                  stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                  stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, env=env)
 
         # Layer 3: terminal bell
         _sp.Popen(['bash', '-c', 'printf "\\a"'],
@@ -1033,11 +1107,20 @@ async def run_analysis(pair: str, tf: str):
         # Get 5m candles for 15m entry confirmation
         candles_5m = None  # 5m timeframe removed from engine
 
-        signals = compute_signals(candles, pair, tf, candles_5m=candles_5m, mode=mode)
+        # RSI Reversal: only run on 1h/4h/6h — 15m=43% WR, 30m=45% WR (proven losers)
+        # 1h=67% WR, 4h=62% WR, 6h=62% WR — only fire on higher TFs
+        RSI_ALLOWED_TF = {'1h', '4h', '6h'}
+        if tf not in RSI_ALLOWED_TF:
+            signals = []
+        else:
+            signals = compute_signals(candles, pair, tf, candles_5m=candles_5m, mode=mode)
         for sig in signals:
             if sig['confidence'] < MIN_CONFIDENCE:
                 continue
-            # Conf dead zone check disabled — ML handles quality filtering
+            # Block the 75-85% dead zone (1108-signal analysis: 46-48% WR)
+            if BLOCK_CONF_LO <= sig['confidence'] <= BLOCK_CONF_HI:
+                log.debug(f"[CONF BLOCK] {sig['type']} {pair} {tf} conf={sig['confidence']}% in dead zone")
+                continue
             # (kept as no-op so dedup/cooldown logic below is unchanged)
 
             # Dedup: don't re-emit same direction within N candle periods
@@ -1069,17 +1152,17 @@ async def run_analysis(pair: str, tf: str):
 
             last_signal[dup_key] = sig['candleTime']
 
-            # ── ML scorer — BLOCKING ENABLED ─────────────────────────────────
-            # Threshold: 0.44 — today's backtest: RSI signals scored 0.31-0.47 but hit 63.6% WR.
-            # Lowered from 0.48 based on backtest_today_engine results (Oct 8 2026).
+            # ── ML scorer — per-TF thresholds based on historical WR ──────────
+            # 4h/6h: 62% WR → lower bar (0.44); 15m/30m: 43% WR → higher bar (blocked above)
+            ml_thresh = ML_THRESH.get(tf, 0.48)
             _, ml_score, _ = is_signal_approved(sig)
             sig['ml_score'] = round(ml_score, 3)
             sig['indicators']['ml_score'] = round(ml_score, 3)
 
-            if ml_score < 0.44:
+            if ml_score < ml_thresh:
                 log.info(
                     f"[ML BLOCK] {sig['type']} {pair} {tf} | "
-                    f"score={ml_score:.3f} < 0.44 — signal blocked"
+                    f"score={ml_score:.3f} < {ml_thresh} — signal blocked"
                 )
                 continue   # ML says low probability — skip
 
@@ -1119,6 +1202,15 @@ async def run_analysis(pair: str, tf: str):
             for psig in pat_sigs:
                 pd = psig.to_dict()
 
+                # Regime gate for pattern LONGs on small TFs
+                # APTUSDT 15m Bull Flag in WEAK_BULL/BEAR = loss (data: Oct-10 23:45)
+                # Block bullish patterns on 15m/30m unless market is TRENDING_BULL
+                _pat_regime = _btc_trend_cache.get('regime', 'UNKNOWN')
+                if (psig.direction == 'LONG' and tf in ('15m', '30m')
+                        and _pat_regime != 'TRENDING_BULL'):
+                    log.debug(f"[PAT SKIP] {pair} {tf} {psig.pattern} LONG blocked — regime={_pat_regime}")
+                    continue
+
                 # Dedup: same pair+pattern+direction — once per 6 HOURS globally
                 # Root cause: VELODROME fired 3x same day causing 3 identical losses
                 # TF is intentionally excluded — if Inv H&S fires on 15m, block 30m too
@@ -1153,10 +1245,20 @@ async def run_analysis(pair: str, tf: str):
             log.debug(f"Pattern engine error {pair} {tf}: {pe}")
 
         # ── EMA Pullback strategy — bull market LONGs (1h/4h/6h ONLY) ──────────
-        # Fires when BTC is bullish and price dips to EMA21/50 with reversal candle.
-        # Backtest results: 4h=78.9% WR, 6h=55.6%, 1h=56.5% over 1 month.
-        # 15m/30m explicitly blocked — too noisy (38-44% WR in backtest).
-        if is_bullish and tf in ('1h', '4h', '6h'):
+        # Fires ONLY when market regime is TRENDING_BULL.
+        # RANGING_BULL / WEAK_BULL / BEAR = no EMA PB LONGs (data: 18% WR in non-trending)
+        # Live data: 4h=66.7% WR ✅  6h=50% ✅  1h=16.7% ⚠️  15m/30m BLOCKED
+        regime = _btc_trend_cache.get('regime', 'UNKNOWN')
+        adx_4h = _btc_trend_cache.get('adx', 0.0)
+
+        # Only fire EMA PB LONGs when market is confirmed TRENDING_BULL
+        # RANGING_BULL = ADX too low = pullbacks don't bounce, they keep drifting
+        ema_pb_allowed = is_bullish and regime == 'TRENDING_BULL' and tf in ('1h', '4h', '6h')
+
+        if not ema_pb_allowed and is_bullish and tf in ('1h', '4h', '6h'):
+            log.debug(f"[EMA PB SKIP] {pair} {tf} — regime={regime} ADX={adx_4h:.1f} (need TRENDING_BULL)")
+
+        if ema_pb_allowed:
             try:
                 pb_sigs = compute_ema_pullback_signals(candles, pair, tf, btc_bullish=True)
                 for pb in pb_sigs:
@@ -1184,18 +1286,20 @@ async def run_analysis(pair: str, tf: str):
                     pb['indicators']['strategy'] = f'EMA_PULLBACK_{setup}'
                     pb['indicators']['strategy_reason'] = (
                         f"EMA Pullback — price dipped to EMA21/50 in bull trend ({tf}). "
-                        f"Setup: {setup}. RSI={pb['indicators'].get('rsi','?'):.1f} in pullback zone (35-58). "
-                        f"BTC trend: bullish ✅"
+                        f"Setup: {setup}. RSI={pb['indicators'].get('rsi',0):.1f} in pullback zone (35-52). "
+                        f"Regime: {regime} | ADX={adx_4h:.1f} | BTC trend: TRENDING BULL ✅"
                     )
                     if f'🔵 Strategy: EMA Pullback ({setup})' not in pb['reasons']:
                         pb['reasons'].insert(0, f'🔵 Strategy: EMA Pullback ({setup}) — {tf} bull dip')
 
-                    # ML score
+                    # ML score — raised threshold from 0.46 → 0.52 for EMA PB
+                    # EMA PB has worst ML accuracy, need higher bar to filter bad setups
                     _, ml_score, _ = is_signal_approved(pb)
                     pb['ml_score'] = round(ml_score, 3)
                     pb['indicators']['ml_score'] = round(ml_score, 3)
-                    if ml_score < 0.46:
-                        log.info(f"[ML BLOCK] EMA PB {pair} {tf} score={ml_score:.3f} < 0.46")
+                    pb_ml_thresh = 0.52   # raised from 0.46 — EMA PB needs stronger ML confirmation
+                    if ml_score < pb_ml_thresh:
+                        log.info(f"[ML BLOCK] EMA PB {pair} {tf} score={ml_score:.3f} < {pb_ml_thresh}")
                         continue
 
                     save_signal(pb)
@@ -1253,6 +1357,46 @@ async def run_analysis(pair: str, tf: str):
                     )
             except Exception as ce:
                 log.debug(f"Candle reversal error {pair} {tf}: {ce}")
+
+        # ── EMA Bear Pullback — SHORT signals in trending bear markets (6h only) ──
+        # Backtest: 77.1% WR on EMA21 touch + full bear stack + MACD neg (6h)
+        # Only fires when BTC is bearish AND EMA20 is declining (trending, not ranging)
+        if not is_bullish and tf in ('4h', '6h'):
+            try:
+                bear_sigs = compute_ema_pullback_bear_signals(candles, pair, tf, btc_bearish=True)
+                for bs in bear_sigs:
+                    if bs.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    # Dedup: 6h window
+                    six_h   = bs['candleTime'] // (6 * 3600)
+                    bear_key = f"bear_{pair}_{tf}_{six_h}"
+                    if bear_key in last_signal: continue
+                    last_signal[bear_key] = bs['candleTime']
+                    # Stale guard
+                    tf_s_b = {'4h': 14400, '6h': 21600}[tf]
+                    if time.time() - bs['candleTime'] > 4 * tf_s_b: continue
+                    # ML score
+                    ml_thresh_b = ML_THRESH.get(tf, 0.44)
+                    _, ml_score_b, _ = is_signal_approved(bs)
+                    bs['ml_score'] = round(ml_score_b, 3)
+                    bs['indicators']['ml_score'] = round(ml_score_b, 3)
+                    if ml_score_b < ml_thresh_b:
+                        log.info(f"[ML BLOCK] BEAR PB {pair} {tf} score={ml_score_b:.3f}")
+                        continue
+                    bs['indicators']['strategy'] = f'EMA_BEAR_{bs.get("setup_type","BOUNCE")}'
+                    bs['indicators']['strategy_reason'] = (
+                        f"EMA Bear Pullback — price bounced to EMA21/50 in downtrend ({tf}). "
+                        f"Setup: {bs.get('setup_type')}. BTC bearish ✅"
+                    )
+                    save_signal(bs)
+                    _notify_bot(bs)
+                    _alert_signal(bs, pair, tf)
+                    log.info(
+                        f"[BEAR PB] SHORT {pair} {tf} | "
+                        f"Setup:{bs.get('setup_type')} | Conf:{bs['confidence']}% {bs['tier']} | "
+                        f"Entry:${bs['entry']:,.4f} | R:R 1:{bs['riskReward']}"
+                    )
+            except Exception as bpe:
+                log.debug(f"Bear pullback error {pair} {tf}: {bpe}")
 
     except Exception as e:
         log.error(f"Analysis error {pair} {tf}: {e}")

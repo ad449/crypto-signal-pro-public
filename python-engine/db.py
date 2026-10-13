@@ -208,51 +208,92 @@ def update_signal_outcome(sig_id: str, status: str,
     conn.close()
 
 
+BACKTEST_SOURCES = ('backtest', 'bt_pattern', 'backtest_good', 'backtest_ema', 'backtest_seed', 'test')
+
+
+def _is_live(source: str | None) -> bool:
+    """Return True if the signal came from live engine activity (not a backtest seed)."""
+    if source is None:
+        return True
+    return source.lower() not in BACKTEST_SOURCES
+
+
 def get_performance_stats() -> dict:
     conn = get_conn()
-    rows = conn.execute(
+
+    # ── ALL resolved signals (includes backtest) — kept for legacy/debug ──────
+    all_rows = conn.execute(
         "SELECT * FROM signals WHERE status IN ('WIN','LOSS','EXPIRED') "
-        "AND (source IS NULL OR source != 'test') "
+        "AND (source IS NULL OR source NOT IN ('test')) "
         "AND confidence >= 65 "
         "ORDER BY timestamp DESC"
     ).fetchall()
 
-    # Also fetch PENDING so the extension shows them in the performance tab
+    # ── LIVE-only resolved signals — exclude all backtest seeds ───────────────
+    placeholders = ','.join('?' for _ in BACKTEST_SOURCES)
+    live_rows = conn.execute(
+        f"SELECT * FROM signals WHERE status IN ('WIN','LOSS','EXPIRED') "
+        f"AND (source IS NULL OR source NOT IN ({placeholders})) "
+        f"AND confidence >= 65 "
+        f"ORDER BY timestamp DESC",
+        BACKTEST_SOURCES,
+    ).fetchall()
+
+    # ── PENDING (all live) ────────────────────────────────────────────────────
     pending_rows = conn.execute(
-        "SELECT * FROM signals WHERE status = 'PENDING' "
-        "AND (source IS NULL OR source != 'test') "
-        "AND confidence >= 65 "
-        "ORDER BY timestamp DESC"
+        f"SELECT * FROM signals WHERE status = 'PENDING' "
+        f"AND (source IS NULL OR source NOT IN ({placeholders})) "
+        f"AND confidence >= 65 "
+        f"ORDER BY timestamp DESC",
+        BACKTEST_SOURCES,
     ).fetchall()
     conn.close()
 
-    results  = [dict(r) for r in rows]
+    # ── Live stats ────────────────────────────────────────────────────────────
+    live_results    = [dict(r) for r in live_rows]
     pending_results = [dict(r) for r in pending_rows]
-    wins    = [r for r in results if r['status'] == 'WIN']
-    losses  = [r for r in results if r['status'] == 'LOSS']
-    total   = len(results)
 
-    win_rate     = round(len(wins) / total * 100, 1) if total > 0 else 0
-    avg_rr_win   = round(sum(r['rr_achieved'] or 0 for r in wins)   / len(wins),   2) if wins   else 0
-    avg_rr_loss  = round(sum(r['rr_achieved'] or 0 for r in losses) / len(losses), 2) if losses else 0
-    total_r_won  = sum(r['rr_achieved'] or 0 for r in wins)
-    total_r_lost = abs(sum(r['rr_achieved'] or 0 for r in losses))
+    wins    = [r for r in live_results if r['status'] == 'WIN']
+    losses  = [r for r in live_results if r['status'] == 'LOSS']
+    expired = [r for r in live_results if r['status'] == 'EXPIRED']
+    total   = len(live_results)
+
+    win_rate      = round(len(wins) / total * 100, 1) if total > 0 else 0
+    avg_rr_win    = round(sum(r['rr_achieved'] or 0 for r in wins)   / len(wins),   2) if wins   else 0
+    avg_rr_loss   = round(sum(r['rr_achieved'] or 0 for r in losses) / len(losses), 2) if losses else 0
+    total_r_won   = sum(r['rr_achieved'] or 0 for r in wins)
+    total_r_lost  = abs(sum(r['rr_achieved'] or 0 for r in losses))
     profit_factor = round(total_r_won / total_r_lost, 2) if total_r_lost > 0 else (
         99.0 if total_r_won > 0 else 0.0
     )
 
+    # ── Backtest summary (for reference only, shown separately) ──────────────
+    all_results = [dict(r) for r in all_rows]
+    bt_results  = [r for r in all_results if not _is_live(r.get('source'))]
+    bt_wins     = sum(1 for r in bt_results if r['status'] == 'WIN')
+    bt_total    = len(bt_results)
+
     return {
+        # Live-only stats (what the board should display)
         'total':         total,
         'wins':          len(wins),
         'losses':        len(losses),
-        'expired':       len([r for r in results if r['status'] == 'EXPIRED']),
+        'expired':       len(expired),
         'pending':       len(pending_results),
         'win_rate':      win_rate,
         'avg_rr_win':    avg_rr_win,
         'avg_rr_loss':   avg_rr_loss,
         'profit_factor': profit_factor,
         'total_r':       round(total_r_won - total_r_lost, 2),
-        # recent = resolved + pending, sorted by timestamp desc so PENDING shows at top
-        'recent': sorted(results[:20] + pending_results[:10],
-                         key=lambda x: x['timestamp'], reverse=True),
+        # Full signal list for the history tab — resolved + pending
+        'recent': sorted(
+            live_results + pending_results,
+            key=lambda x: x['timestamp'], reverse=True
+        ),
+        # Backtest breakdown shown as a separate info block
+        'backtest_summary': {
+            'total':    bt_total,
+            'wins':     bt_wins,
+            'win_rate': round(bt_wins / bt_total * 100, 1) if bt_total > 0 else 0,
+        },
     }

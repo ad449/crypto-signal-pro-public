@@ -559,11 +559,20 @@ const FILTER_CFG: Record<FilterType,{ icon:string; label:string; color:string; b
 // ─── Build PerformanceStats + SignalOutcome[] from Python engine /performance ──
 // Single source of truth — engine DB tracks ALL resolved signals including ones
 // that closed before the extension's 5-second poll had a chance to see them.
+// The /performance endpoint now returns LIVE-ONLY stats (backtest sources filtered).
 function buildStatsFromEngine(data: any): { stats: PerformanceStats; outcomes: SignalOutcome[] } {
   const recent: any[] = data.recent ?? [];
 
+  // Use pre-computed live-only stats from the engine when available
+  // (db.py filters out all backtest sources server-side)
+  const serverWins   = data.wins   ?? null;
+  const serverLosses = data.losses ?? null;
+  const serverWR     = data.win_rate ?? null;
+  const serverPF     = data.profit_factor ?? null;
+  const serverTotalR = data.total_r ?? null;
+
   const outcomes: SignalOutcome[] = recent
-    .filter((r: any) => (r.confidence ?? 0) >= 70)
+    .filter((r: any) => (r.confidence ?? 0) >= 65)
     .map((r: any) => {
       let reasons: string[] = [];
       try { reasons = typeof r.reasons === "string" ? JSON.parse(r.reasons) : (r.reasons ?? []); } catch { reasons = []; }
@@ -636,8 +645,14 @@ function buildStatsFromEngine(data: any): { stats: PerformanceStats; outcomes: S
   });
 
   const stats: PerformanceStats = {
-    totalSignals: outcomes.length, wins: wins.length, losses: losses.length,
-    pending, expired, winRate, avgRRAchieved, avgRRTarget, profitFactor,
+    // Prefer server-computed live-only values (backtest already filtered by db.py)
+    totalSignals: serverWins !== null ? (serverWins + (serverLosses ?? 0) + (data.pending ?? 0)) : outcomes.length,
+    wins:         serverWins   ?? wins.length,
+    losses:       serverLosses ?? losses.length,
+    pending, expired,
+    winRate:      serverWR     ?? winRate,
+    avgRRAchieved, avgRRTarget,
+    profitFactor: serverPF     ?? profitFactor,
     bestPair: best(byPair), bestTimeframe: best(byTimeframe), bestTier: best(byTier),
     avgConfidence, byPair, byTimeframe, byTier, byType,
     last30Days: outcomes.slice(0, 100), equityCurve,
@@ -658,6 +673,9 @@ const PerformancePage: React.FC = () => {
   const [search,      setSearch]      = useState("");
   const [section,     setSection]     = useState<SectionKey>("overview");
   const [engineOnline,setEngineOnline]= useState(false);
+  const [regime,      setRegime]      = useState<string>("");
+  const [btcReason,   setBtcReason]   = useState<string>("");
+  const [backtestSummary, setBacktestSummary] = useState<{total:number;wins:number;win_rate:number}|null>(null);
   // ── Source selector — which engine's board to show ────────────────────────
   const [boardSource, setBoardSource] = useState<BoardSource>("local");
   const [railwayStatus, setRailwayStatus] = useState<"unknown"|"online"|"offline">("unknown");
@@ -679,7 +697,20 @@ const PerformancePage: React.FC = () => {
           setOutcomes(outcomes);
           setEngineOnline(true);
           if (boardSource === "railway") setRailwayStatus("online");
+          // Capture backtest summary from the new endpoint shape
+          if (data.backtest_summary) setBacktestSummary(data.backtest_summary);
           loaded = true;
+          // Fetch regime info from /health (local only — Railway doesn't need it)
+          if (boardSource === "local") {
+            try {
+              const rs = await fetch(`${engineUrl}/health`, { signal: AbortSignal.timeout(3000) });
+              if (rs.ok) {
+                const sd = await rs.json();
+                setRegime(sd.market_trend ?? "");
+                setBtcReason(sd.btc_trend_reason ?? "");
+              }
+            } catch { /* non-critical */ }
+          }
         }
       } catch {
         setEngineOnline(false);
@@ -974,6 +1005,61 @@ const PerformancePage: React.FC = () => {
                       : "⚠ Engine offline — showing locally cached data (may be incomplete)"}
                   </span>
                 </div>
+
+                {/* ── Market Regime Banner ── */}
+                {regime && boardSource === "local" && (() => {
+                  const isBull   = regime === "bullish";
+                  const regimeLabel = btcReason.match(/Regime=([^\s|]+)/)?.[1] ?? (isBull ? "TRENDING_BULL" : "BEAR");
+                  const isTrending  = regimeLabel === "TRENDING_BULL";
+                  const isRanging   = regimeLabel === "RANGING_BULL";
+                  const isWeak      = regimeLabel === "WEAK_BULL";
+                  const isBear      = regimeLabel === "BEAR" || !isBull;
+                  const icon  = isTrending ? "🟢" : isRanging ? "🟡" : isWeak ? "🟠" : "🔴";
+                  const color = isTrending ? "#3fb950" : isRanging ? "#d29922" : isWeak ? "#e88c2a" : "#f85149";
+                  const bg    = isTrending ? "rgba(63,185,80,.07)" : isRanging ? "rgba(210,153,34,.07)" : isBear ? "rgba(248,81,73,.07)" : "rgba(232,140,42,.07)";
+                  const longStatus = isTrending
+                    ? "✅ EMA Pullback LONGs ACTIVE"
+                    : isBear
+                    ? "🚫 EMA Pullback LONGs PAUSED — bear market"
+                    : "⚠ EMA Pullback LONGs PAUSED — market not trending";
+                  return (
+                    <div style={{
+                      display:"flex", alignItems:"flex-start", gap:10,
+                      padding:"10px 14px", borderRadius:8,
+                      background: bg, border:`1px solid ${color}33`,
+                    }}>
+                      <span style={{ fontSize:16, lineHeight:1 }}>{icon}</span>
+                      <div style={{ flex:1, minWidth:0 }}>
+                        <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:3 }}>
+                          <span style={{ fontSize:12, fontWeight:800, color, letterSpacing:".3px" }}>
+                            Market Regime: {regimeLabel}
+                          </span>
+                          <span style={{ fontSize:11, color:"#8b949e", fontWeight:600 }}>{longStatus}</span>
+                        </div>
+                        <div style={{ fontSize:10, color:"#8b949e", lineHeight:1.5, fontFamily:"monospace",
+                          whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>
+                          {btcReason}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* ── Backtest disclaimer ── */}
+                {backtestSummary && backtestSummary.total > 0 && (
+                  <div style={{
+                    display:"flex", alignItems:"center", gap:8,
+                    padding:"8px 14px", borderRadius:8,
+                    background:"rgba(88,166,255,.05)", border:"1px solid rgba(88,166,255,.15)",
+                  }}>
+                    <span style={{ fontSize:13 }}>ℹ</span>
+                    <span style={{ fontSize:11, color:"#8b949e" }}>
+                      Stats above show <strong style={{color:"#e6edf3"}}>live signals only</strong> ({stats!.wins}W/{stats!.losses}L).
+                      {" "}{backtestSummary.total} backtest seeds excluded from WR calculation
+                      {" "}(backtest WR: {backtestSummary.win_rate}% — inflated by perfect-hindsight data).
+                    </span>
+                  </div>
+                )}
 
                 {/* ── Hero stats row ── */}
                 <div style={{ display:"grid", gridTemplateColumns:"220px 1fr", gap:14 }}>

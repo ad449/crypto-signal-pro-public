@@ -40,28 +40,31 @@ import talib
 from typing import List, Optional
 
 # ── Parameters ────────────────────────────────────────────────────────────────
-MIN_RR           = 2.0   # slightly lower than RSI strategy — more signals
+MIN_RR           = 2.2   # raised from 2.0 — only take better R:R setups
 MAX_RR           = 4.0
-MAX_SL_PCT       = 0.03  # 3% max SL — pullbacks can be deeper than reversals
-MIN_SL_PCT       = 0.003
+MAX_SL_PCT       = 0.030  # 3% max SL
+MIN_SL_PCT       = 0.015  # raised from 0.003 → 1.5% minimum SL
+                           # DATA: SL<1% = 9.6% WR (47 losses!), SL 1.5-2% = 50% WR
 
 TRAIL_ACTIVATE_R = 1.5   # trail activates earlier in bull trends
 TRAIL_DISTANCE_R = 0.5
 
 # RSI range for bull pullback (NOT oversold — just pulled back)
-RSI_BULL_ENTRY_LO  = 35  # minimum RSI for entry (not too oversold = bad sign)
-RSI_BULL_ENTRY_HI  = 58  # maximum RSI for entry (if still >58, not a dip)
-RSI_PREV_HIGH_MIN  = 55  # RSI must have been above this recently (confirming it WAS strong)
+# TIGHTENED: upper bound 58→52 (data: RSI 52-58 entries mostly still declining)
+RSI_BULL_ENTRY_LO  = 35  # minimum RSI (not too oversold = bad sign)
+RSI_BULL_ENTRY_HI  = 52  # lowered from 58 — entries above 52 usually just pausing, not dipping
+RSI_PREV_HIGH_MIN  = 58  # RSI must have been above this recently (raised from 55)
 
 # EMA proximity: how close price must be to EMA (within this % = "touching")
-EMA21_TOUCH_PCT  = 0.015  # price within 1.5% of EMA21
-EMA50_TOUCH_PCT  = 0.025  # price within 2.5% of EMA50
+EMA21_TOUCH_PCT  = 0.012  # tightened from 1.5% → 1.2% (must actually be near EMA, not just close)
+EMA50_TOUCH_PCT  = 0.020  # tightened from 2.5% → 2.0%
 
-# Timeframe quality gates — backtest results:
-# 4h=73.7% WR, 6h=57.1% ✅  30m=52.7% ✅  15m=47.4% ❌
-# Require stronger confirmation on 15m (reversal candle mandatory)
-TF_REQUIRE_REVERSAL = {'15m', '30m'}   # small TFs must have a reversal candle
-TF_BOOST_CONF       = {'4h', '6h'}     # higher TFs get +10 confidence boost
+# Timeframe quality gates — live data results:
+# 4h=66.7% WR ✅  6h=50% ✅  1h=16.7% ⚠️  15m/30m BLOCKED
+# CHANGED: 15m and 30m fully blocked (live 15m EMA LONG = 14% WR, 30m = 13.6% WR)
+TF_ALLOWED       = {'1h', '4h', '6h'}   # only these TFs allowed (15m/30m blocked entirely)
+TF_REQUIRE_REVERSAL = {'1h'}             # 1h must have reversal candle (was 15m/30m)
+TF_BOOST_CONF       = {'4h', '6h'}      # higher TFs get +10 confidence boost
 
 EXCLUDED = {
     'RLUSDUSDT','USD1USDT','TUSDUSDT','USDPUSDT','SUSDUSDT','DAIUSDT',
@@ -73,12 +76,12 @@ EXCLUDED = {
 def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
                                   btc_bullish: bool = True) -> list:
     """
-    EMA Pullback strategy — LONGs only, fires in bull markets.
+    EMA Pullback strategy — LONGs only, fires in confirmed bull markets.
 
     Args:
         candles:     list of OHLCV dicts (needs ≥ 100 candles)
         pair:        symbol e.g. 'BTCUSDT'
-        timeframe:   '15m', '30m', '4h', '6h'
+        timeframe:   '1h', '4h', '6h'  (15m/30m BLOCKED — live data shows 13-14% WR)
         btc_bullish: True = BTC trend is up (gate — only fires if True)
 
     Returns:
@@ -87,7 +90,9 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
     if pair in EXCLUDED:
         return []
     if not btc_bullish:
-        return []   # only fire in bull mode
+        return []   # only fire in confirmed bull mode
+    if timeframe not in TF_ALLOWED:
+        return []   # 15m and 30m blocked — live data: 15m=14% WR, 30m=14% WR (disaster)
     if len(candles) < 100:
         return []
 
@@ -149,7 +154,7 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
         return []
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # RSI must be in bull pullback range (35-58) AND was higher recently
+    # RSI must be in bull pullback range (35-52) AND was higher recently
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     if not (RSI_BULL_ENTRY_LO <= cur_rsi <= RSI_BULL_ENTRY_HI):
         return []
@@ -164,10 +169,17 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
     if rsi_recent_max < RSI_PREV_HIGH_MIN:
         return []   # RSI never got strong — this isn't a bull pullback
 
-    # RSI must be declining (confirms pullback in progress)
+    # RSI must be declining or flat (confirms pullback in progress)
+    # Tightened: was +3 tolerance, now +1 — don't enter if RSI bouncing already
     if i >= 2 and not np.isnan(rsi[i-1]):
-        if cur_rsi > rsi[i-1] + 3:   # RSI rising strongly — skip, wait for dip bottom
+        if cur_rsi > rsi[i-1] + 1:   # RSI rising more than 1pt — wait for dip bottom
             return []
+
+    # NEW: RSI must have declined from its recent high by at least 8pts
+    # Prevents entering on shallow "dips" that are just normal noise
+    rsi_decline = rsi_recent_max - cur_rsi
+    if rsi_decline < 8:
+        return []   # not a real pullback — RSI barely moved
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # SETUP DETECTION
@@ -212,82 +224,122 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
     if i >= 1 and not np.isnan(macd_hist[i]) and not np.isnan(macd_hist[i-1]):
         macd_flip = macd_hist[i] > 0 and macd_hist[i-1] <= 0   # histogram flipped positive
 
+    # MACD histogram at least rising (even if not flipped positive yet)
+    macd_rising = False
+    if i >= 2 and not np.isnan(macd_hist[i]) and not np.isnan(macd_hist[i-1]):
+        macd_rising = macd_hist[i] > macd_hist[i-1]   # momentum improving
+
     # ── Volume ───────────────────────────────────────────────────────────────
     vol20 = float(np.mean(volumes[max(0,i-20):i])) if i >= 20 else float(np.mean(volumes[:i+1]))
     vol_spike = volumes[i] > vol20 * 1.2   # 1.2× = modest volume on bounce
 
     # ━━ SETUP 1: EMA21 Pullback ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     if near_ema21 and bull_stack_3:
-        # 15m/30m: reversal candle is MANDATORY — too noisy without it
+        # 1h: reversal candle is MANDATORY — too noisy without it (live 1h WR=16.7%)
         if timeframe in TF_REQUIRE_REVERSAL and not has_reversal:
             return []
+
+        # MACD must at least be rising — momentum confirming bounce
+        # DATA: 71 EMA PB losses — nearly all had MACD still declining at entry
+        if not macd_rising:
+            return []
+
         setup_type = 'EMA21_PULLBACK'
-        score = 60
+        score = 58   # base score — lower than before, real signal strength comes from confirmations
         tier  = 'SILVER'
-        reasons.append(f"📉 Bull pullback to EMA21 (RSI {cur_rsi:.0f})")
-        if has_reversal:
-            score += 12
+        reasons.append(f"📉 Bull pullback to EMA21 (RSI {cur_rsi:.0f}, decline={rsi_decline:.0f}pts)")
+
+        # GOLDEN requires BOTH reversal candle AND MACD flip (not just reversal)
+        # DATA: GOLDEN was 19.5% WR because reversal candle alone isn't reliable
+        if has_reversal and macd_flip:
+            score += 15
             reasons.extend(reversal_patterns[:2])
+            reasons.append("📊 MACD momentum flip confirmed")
             tier = 'GOLDEN'
-        if macd_flip:
+        elif has_reversal:
             score += 8
+            reasons.extend(reversal_patterns[:2])
+            tier = 'SILVER'   # reversal without MACD flip = SILVER only
+        elif macd_flip:
+            score += 7
             reasons.append("📊 MACD momentum resuming")
+            tier = 'SILVER'
+
         if vol_spike:
             score += 5
             reasons.append("📈 Volume confirms bounce")
         reasons.append(f"🐂 BTC bull trend — EMA stack {('7>21>50' if bull_stack_3 else 'mixed')}")
-        sl = min(e21 * 0.992, close - 1.2 * cur_atr)   # SL just below EMA21
+        sl = min(e21 * 0.992, close - 1.5 * cur_atr)   # SL just below EMA21 (ATR buffer raised)
 
     # ━━ SETUP 2: EMA50 Pullback ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # Require bull_stack_3 (7>21>50) — EMA50 pullback in a downtrend is NOT a dip, it's a fail
-    # Root cause of 29 losses: EMA50 fired on Mixed/Bear EMA stacks (no uptrend = no pullback)
+    # EMA50 pullback: deeper dip → requires STRONGER confirmation than EMA21
     elif near_ema50 and close > e200 * 0.98 and bull_stack_3:
-        # 15m/30m: reversal candle is MANDATORY on EMA50 too
-        if timeframe in TF_REQUIRE_REVERSAL and not has_reversal:
+        # EMA50 pullback: ALWAYS require reversal candle — this is a deep dip
+        if not has_reversal:
             return []
+        # MACD must be at least rising
+        if not macd_rising:
+            return []
+
         setup_type = 'EMA50_PULLBACK'
-        score = 65
+        score = 60
         tier  = 'SILVER'
-        reasons.append(f"📉 Deep bull pullback to EMA50 (RSI {cur_rsi:.0f})")
-        if has_reversal:
+        reasons.append(f"📉 Deep bull pullback to EMA50 (RSI {cur_rsi:.0f}, decline={rsi_decline:.0f}pts)")
+
+        # GOLDEN: reversal + MACD flip + volume
+        if has_reversal and macd_flip and vol_spike:
+            score += 18
+            reasons.extend(reversal_patterns[:2])
+            reasons.append("📊 MACD flip + volume confirmed")
+            tier = 'GOLDEN'
+        elif has_reversal and macd_flip:
             score += 12
             reasons.extend(reversal_patterns[:2])
-            tier = 'GOLDEN'
-        if macd_flip:
-            score += 8
             reasons.append("📊 MACD momentum resuming")
+            tier = 'SILVER'
+        elif has_reversal:
+            score += 8
+            reasons.extend(reversal_patterns[:2])
+            tier = 'SILVER'
+
         if vol_spike:
             score += 7
             reasons.append("📈 Volume spike confirms EMA50 support")
         if e200_slope > 0.001:
             score += 5
             reasons.append("🏦 EMA200 rising (macro bull confirmed)")
-        reasons.append(f"🐂 BTC bull trend — EMA50 = structural support")
-        sl = min(e50 * 0.988, close - 1.5 * cur_atr)   # SL just below EMA50
+        reasons.append("🐂 BTC bull trend — EMA50 = structural support")
+        sl = min(e50 * 0.986, close - 2.0 * cur_atr)   # wider ATR buffer for deep dip
 
     # ━━ SETUP 3: RSI Dip + MACD flip in bull trend ━━━━━━━━━━━━━━━━━━━━━━━━━
-    elif bull_stack_3 and macd_flip and cur_rsi >= 38 and cur_rsi <= 55:
-        # Setup 3 on small TFs: require reversal AND volume — otherwise too many false signals
-        if timeframe in TF_REQUIRE_REVERSAL and not (has_reversal and vol_spike):
+    # Highest confirmation bar — requires MACD flip + volume + reversal candle
+    elif bull_stack_3 and macd_flip and cur_rsi >= 38 and cur_rsi <= 50:
+        # Setup 3: require ALL THREE: reversal + volume + MACD flip — no exceptions
+        if not (has_reversal and vol_spike):
             return []
+
         setup_type = 'RSI_DIP_BULL'
-        score = 62
+        score = 60
         tier  = 'SILVER'
         reasons.append(f"📉 RSI dip ({cur_rsi:.0f}) in bull trend + MACD flip")
-        if has_reversal:
-            score += 10
-            reasons.extend(reversal_patterns[:2])
+        reasons.extend(reversal_patterns[:2])
+        reasons.append("📈 Volume confirms momentum")
+
+        # GOLDEN only if RSI well below 45 (real dip, not noise)
+        if cur_rsi <= 45:
+            score += 12
             tier = 'GOLDEN'
-        if vol_spike:
+            reasons.append("✅ Deep RSI dip — strong bounce probability")
+        else:
             score += 6
-            reasons.append("📈 Volume confirms momentum")
+
         if close > e21:
             score += 5
             reasons.append("✅ Price held above EMA21")
-        reasons.append(f"🐂 Full bull EMA stack — pullback entry")
-        # SL below recent swing low (last 8 bars)
-        swing_low = float(np.min(lows[max(0,i-8):i+1]))
-        sl = swing_low * 0.995
+        reasons.append("🐂 Full bull EMA stack — pullback entry")
+        # SL below recent swing low (last 6 bars — tighter than before)
+        swing_low = float(np.min(lows[max(0,i-6):i+1]))
+        sl = swing_low * 0.993
 
     if setup_type is None:
         return []
@@ -301,6 +353,16 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
         return []
 
     sl_pct = sl_dist / close
+
+    # Enforce minimum 1.5% SL — data shows SL<1% gives 9.6% WR (47 losses), 1.5%+ gives 50% WR
+    # Also enforce ATR floor: SL must be at least 1.5× ATR away to survive normal volatility
+    atr_min_sl = close - 1.5 * cur_atr
+    pct_min_sl = close * (1 - MIN_SL_PCT)
+    sl = min(sl, min(atr_min_sl, pct_min_sl))   # use the lowest (widest) SL
+    sl_dist = close - sl
+    sl_pct  = sl_dist / close
+
+    # Final bounds check
     if sl_pct < MIN_SL_PCT:
         sl = close * (1 - MIN_SL_PCT)
         sl_dist = close - sl
@@ -354,8 +416,12 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
         if a<b<c: return "Bear 7<21<50"
         return "Mixed"
 
-    trail_act = close + TRAIL_ACTIVATE_R * sl_dist
-    trail_gap = TRAIL_DISTANCE_R * sl_dist
+    # ── Dynamic trailing stop ────────────────────────────────────────────────
+    from trail_engine import compute_dynamic_trail
+    _trail    = compute_dynamic_trail(candles, close, sl, is_long=True,
+                                      strategy='EMA_PULLBACK')
+    trail_act = _trail['trailActivate']
+    trail_gap = _trail['trailDistance']
 
     sig = {
         'id':            str(uuid.uuid4()),
@@ -372,8 +438,8 @@ def compute_ema_pullback_signals(candles: list, pair: str, timeframe: str,
         'riskReward':    rr,
         'trailActivate': float(round(trail_act,8)),
         'trailDistance': float(round(trail_gap,8)),
-        'trailActivateR':TRAIL_ACTIVATE_R,
-        'trailDistanceR':TRAIL_DISTANCE_R,
+        'trailActivateR':_trail['trailActivateR'],
+        'trailDistanceR':_trail['trailDistanceR'],
         'timestamp':     int(time.time() * 1000),
         'candleTime':    candles[-1]['time'],
         'source':        'live',

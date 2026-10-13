@@ -553,14 +553,20 @@ def is_signal_approved(sig: dict) -> Tuple[bool, float, str]:
 def init_scorer():
     """Call this at engine startup to load or train the model."""
     log.info('ML: Initializing scorer…')
+    # Always try to load saved model first — avoids heavy training on every restart
     if load_saved_model():
         return
-    X, y = load_training_data()
-    n = len(X) if X is not None else 0
-    if n >= MIN_SAMPLES:
-        train_model()
-    else:
-        log.info(f'ML: {n}/{MIN_SAMPLES} signals in DB — will train when ready')
+    # No saved model — train in background thread so engine starts immediately
+    import threading
+    def _bg_train():
+        X, y = load_training_data()
+        n = len(X) if X is not None else 0
+        if n >= MIN_SAMPLES:
+            log.info(f'ML: Background training on {n} signals…')
+            train_model()
+        else:
+            log.info(f'ML: {n}/{MIN_SAMPLES} signals — will train when ready')
+    threading.Thread(target=_bg_train, daemon=True, name='ml-trainer').start()
 
 
 # ── Stats endpoint ────────────────────────────────────────────────────────────

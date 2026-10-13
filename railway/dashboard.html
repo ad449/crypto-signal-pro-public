@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Crypto Signal Pro — Daily Dashboard</title>
+<style>
+:root{
+  --bg:#080c12;--surface:#0e1420;--card:#111720;
+  --border:rgba(255,255,255,0.07);--text:#e8edf5;--muted:#7d8898;
+  --green:#00c896;--red:#f0524f;--accent:#4f8ef7;--gold:#f5c542;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Inter',sans-serif;
+     background:var(--bg);color:var(--text);font-size:13px;-webkit-font-smoothing:antialiased}
+.header{background:var(--surface);border-bottom:1px solid var(--border);
+        padding:14px 20px;display:flex;align-items:center;justify-content:space-between;
+        position:sticky;top:0;z-index:10}
+.header h1{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
+.status-dot{width:8px;height:8px;border-radius:50%;background:var(--green);
+             box-shadow:0 0 7px var(--green);animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.status-dot.offline{background:var(--red);box-shadow:0 0 7px var(--red);animation:none}
+.controls{display:flex;gap:8px;align-items:center}
+.btn{padding:6px 14px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;
+     border:1px solid var(--border);background:var(--card);color:var(--muted);transition:all .14s}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn.primary{background:var(--accent);color:#080c12;border-color:var(--accent)}
+.container{max-width:1100px;margin:0 auto;padding:20px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-bottom:14px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px}
+@media(max-width:700px){.grid2,.grid3,.grid4{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.card-title{font-size:10px;color:var(--muted);text-transform:uppercase;
+             letter-spacing:.7px;font-weight:600;margin-bottom:8px}
+.stat{font-size:28px;font-weight:800;line-height:1}
+.stat.green{color:var(--green)} .stat.red{color:var(--red)}
+.stat.accent{color:var(--accent)} .stat.gold{color:var(--gold)}
+.sub{font-size:11px;color:var(--muted);margin-top:4px}
+.section-title{font-size:12px;font-weight:700;color:var(--muted);
+                text-transform:uppercase;letter-spacing:.6px;margin:20px 0 10px}
+table{width:100%;border-collapse:collapse}
+th{font-size:10px;color:var(--muted);text-transform:uppercase;
+   letter-spacing:.5px;font-weight:600;padding:6px 10px;text-align:left;
+   border-bottom:1px solid var(--border)}
+td{padding:8px 10px;border-bottom:1px solid rgba(255,255,255,0.04);font-size:12px}
+tr:hover td{background:rgba(255,255,255,.02)}
+.badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:20px;
+        font-size:10px;font-weight:700}
+.badge.win{background:rgba(0,200,150,.1);border:1px solid rgba(0,200,150,.3);color:var(--green)}
+.badge.loss{background:rgba(240,82,79,.1);border:1px solid rgba(240,82,79,.3);color:var(--red)}
+.badge.pending{background:rgba(79,142,247,.1);border:1px solid rgba(79,142,247,.3);color:var(--accent)}
+.badge.long{background:rgba(0,200,150,.08);border:1px solid rgba(0,200,150,.22);color:var(--green)}
+.badge.short{background:rgba(240,82,79,.08);border:1px solid rgba(240,82,79,.22);color:var(--red)}
+.strat-bar{display:flex;flex-direction:column;gap:6px}
+.strat-row{display:flex;align-items:center;gap:8px}
+.strat-label{font-size:11px;color:var(--text);width:120px;flex-shrink:0}
+.strat-track{flex:1;height:6px;background:rgba(255,255,255,.06);border-radius:3px;overflow:hidden}
+.strat-fill{height:100%;border-radius:3px;transition:width .4s}
+.strat-wr{font-size:11px;font-weight:700;width:45px;text-align:right;flex-shrink:0}
+.loading{display:flex;align-items:center;justify-content:center;height:200px;
+          color:var(--muted);flex-direction:column;gap:12px}
+.spinner{width:28px;height:28px;border:2px solid var(--border);
+          border-top-color:var(--accent);border-radius:50%;
+          animation:spin .75s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.url-input{flex:1;background:var(--card);border:1px solid var(--border);
+            border-radius:8px;color:var(--text);font-size:12px;padding:7px 12px;outline:none}
+.url-input:focus{border-color:var(--accent)}
+.url-row{display:flex;gap:8px;margin-bottom:20px;align-items:center}
+.saved-chip{font-size:11px;color:var(--green);margin-left:4px}
+.equity-chart{height:120px;background:rgba(79,142,247,.04);border:1px solid var(--border);
+               border-radius:8px;display:flex;align-items:center;justify-content:center;
+               color:var(--muted);font-size:12px;position:relative;overflow:hidden}
+canvas{width:100%;height:100%;display:block}
+.empty{text-align:center;color:var(--muted);padding:30px;font-size:12px}
+.last-updated{font-size:10px;color:var(--muted);text-align:right;margin-top:6px}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>
+    📊 Crypto Signal Pro
+    <span style="font-size:11px;color:var(--muted);font-weight:400">Daily Dashboard</span>
+    <div class="status-dot" id="dot"></div>
+  </h1>
+  <div class="controls">
+    <span id="last-fetch" style="font-size:11px;color:var(--muted)"></span>
+    <button class="btn" onclick="fetchData()">🔄 Refresh</button>
+    <button class="btn primary" onclick="autoFetch()">⏰ Auto Evening Fetch</button>
+  </div>
+</div>
+
+<div class="container">
+
+  <!-- Engine URL config -->
+  <div class="url-row">
+    <input class="url-input" id="engine-url" type="text"
+           placeholder="Railway engine URL — e.g. https://your-app.up.railway.app"
+           value=""/>
+    <button class="btn primary" onclick="saveUrl()">Save & Connect</button>
+    <span class="saved-chip" id="saved-label"></span>
+  </div>
+
+  <!-- Stats grid -->
+  <div id="stats-grid" class="grid4">
+    <div class="card"><div class="card-title">Today Signals</div><div class="stat accent" id="s-total">—</div><div class="sub" id="s-sub">—</div></div>
+    <div class="card"><div class="card-title">Win Rate</div><div class="stat" id="s-wr">—</div><div class="sub" id="s-wr-sub">—</div></div>
+    <div class="card"><div class="card-title">Net R (today)</div><div class="stat" id="s-net">—</div><div class="sub">Risk units gained/lost</div></div>
+    <div class="card"><div class="card-title">All-Time WR</div><div class="stat gold" id="s-alltime">—</div><div class="sub" id="s-alltime-sub">—</div></div>
+  </div>
+
+  <!-- Strategy breakdown -->
+  <div class="grid2">
+    <div class="card">
+      <div class="card-title">Strategy Performance (Today)</div>
+      <div class="strat-bar" id="strat-bars"><div class="empty">No data yet</div></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Engine Status</div>
+      <div id="engine-status"><div class="empty">Not connected</div></div>
+    </div>
+  </div>
+
+  <!-- Today's signals table -->
+  <div class="section-title">Today's Signals</div>
+  <div class="card" style="padding:0;overflow:auto">
+    <table id="signals-table">
+      <thead><tr>
+        <th>Time</th><th>Pair</th><th>TF</th><th>Dir</th>
+        <th>Conf</th><th>ML</th><th>Strategy</th><th>Result</th><th>R:R</th>
+      </tr></thead>
+      <tbody id="signals-tbody"><tr><td colspan="9"><div class="loading"><div class="spinner"></div>Enter engine URL above to load signals</div></td></tr></tbody>
+    </table>
+  </div>
+  <div class="last-updated" id="last-updated"></div>
+
+</div>
+
+<script>
+// ── Config ────────────────────────────────────────────────────────────────────
+const STORAGE_KEY = 'railway_engine_url';
+let engineUrl = localStorage.getItem(STORAGE_KEY) || '';
+let autoTimer = null;
+
+document.getElementById('engine-url').value = engineUrl;
+if (engineUrl) {
+  document.getElementById('saved-label').textContent = '✅ connected';
+  fetchData();
+}
+
+function saveUrl() {
+  engineUrl = document.getElementById('engine-url').value.trim().replace(/\/$/, '');
+  localStorage.setItem(STORAGE_KEY, engineUrl);
+  document.getElementById('saved-label').textContent = '✅ saved';
+  fetchData();
+}
+
+// ── Fetch data ────────────────────────────────────────────────────────────────
+async function fetchData() {
+  if (!engineUrl) { alert('Enter Railway engine URL first'); return; }
+
+  document.getElementById('last-fetch').textContent = 'Fetching…';
+  document.getElementById('dot').className = 'status-dot';
+
+  try {
+    const [dailyRes, healthRes] = await Promise.all([
+      fetch(`${engineUrl}/daily`),
+      fetch(`${engineUrl}/health`),
+    ]);
+
+    if (!dailyRes.ok) throw new Error(`HTTP ${dailyRes.status}`);
+    const daily  = await dailyRes.json();
+    const health = healthRes.ok ? await healthRes.json() : null;
+
+    renderStats(daily);
+    renderStrategies(daily);
+    renderEngineStatus(health, daily);
+    renderSignals(daily.signals || []);
+
+    document.getElementById('dot').className = 'status-dot';
+    document.getElementById('last-fetch').textContent =
+      `Last fetch: ${new Date().toLocaleTimeString()}`;
+    document.getElementById('last-updated').textContent =
+      `Data as of ${daily.generated_at || new Date().toISOString()}`;
+
+  } catch(e) {
+    document.getElementById('dot').className = 'status-dot offline';
+    document.getElementById('last-fetch').textContent = `Error: ${e.message}`;
+    document.getElementById('signals-tbody').innerHTML =
+      `<tr><td colspan="9"><div class="empty">⚠️ Could not reach engine: ${e.message}</div></td></tr>`;
+  }
+}
+
+// ── Render stats ──────────────────────────────────────────────────────────────
+function renderStats(d) {
+  const today = d.last_24h || {};
+  const all   = d.all_time || {};
+
+  const total = today.total || 0;
+  const wins  = today.wins  || 0;
+  const losses= today.losses|| 0;
+  const wr    = today.win_rate || 0;
+  const netR  = today.net_r || 0;
+
+  document.getElementById('s-total').textContent = total;
+  document.getElementById('s-sub').textContent   = `${wins}W / ${losses}L / ${today.pending||0} open`;
+  document.getElementById('s-total').className   = 'stat accent';
+
+  const wrEl = document.getElementById('s-wr');
+  wrEl.textContent = `${wr.toFixed(1)}%`;
+  wrEl.className   = `stat ${wr>=60?'green':wr>=50?'accent':'red'}`;
+  document.getElementById('s-wr-sub').textContent = `${wins} wins of ${wins+losses} resolved`;
+
+  const netEl = document.getElementById('s-net');
+  netEl.textContent = `${netR>=0?'+':''}${netR.toFixed(2)}R`;
+  netEl.className   = `stat ${netR>=0?'green':'red'}`;
+
+  const atWR = all.win_rate || 0;
+  document.getElementById('s-alltime').textContent = `${atWR.toFixed(1)}%`;
+  document.getElementById('s-alltime-sub').textContent =
+    `${all.wins||0}W/${all.losses||0}L  PF ${all.profit_factor||0}x`;
+}
+
+// ── Render strategy bars ──────────────────────────────────────────────────────
+function renderStrategies(d) {
+  const byStrat = d.by_strategy || {};
+  const el = document.getElementById('strat-bars');
+  if (!Object.keys(byStrat).length) { el.innerHTML='<div class="empty">No data</div>'; return; }
+
+  const stratNames = {
+    'RSI_REV':'RSI Reversal','EMA_PB':'EMA Pullback',
+    'CR':'Candle Reversal','PATTERN':'Pattern Engine','BEAR_PB':'Bear Pullback'
+  };
+  const colors = {
+    'RSI_REV':'#4f8ef7','EMA_PB':'#00c896','CR':'#f5c542',
+    'PATTERN':'#d2a8ff','BEAR_PB':'#f0524f'
+  };
+
+  el.innerHTML = Object.entries(byStrat).map(([k,v]) => {
+    const wr = v.wr || 0;
+    const n  = (v.wins||0)+(v.losses||0);
+    const color = wr>=60?'var(--green)':wr>=50?'var(--accent)':'var(--red)';
+    const barColor = colors[k] || 'var(--accent)';
+    return `<div class="strat-row">
+      <div class="strat-label">${stratNames[k]||k}</div>
+      <div class="strat-track"><div class="strat-fill" style="width:${wr}%;background:${barColor}"></div></div>
+      <div class="strat-wr" style="color:${color}">${wr.toFixed(0)}%</div>
+      <div style="font-size:10px;color:var(--muted);width:40px;text-align:right">${n} sigs</div>
+    </div>`;
+  }).join('');
+}
+
+// ── Render engine status ──────────────────────────────────────────────────────
+function renderEngineStatus(health, daily) {
+  const el = document.getElementById('engine-status');
+  if (!health) { el.innerHTML='<div class="empty">Health check failed</div>'; return; }
+
+  const online = !health.bootstrapping;
+  const pairs  = health.pairs_monitored || 0;
+  const tfs    = (health.timeframes||[]).join(' · ');
+  const market = health.market_trend || '?';
+  const uptime = Math.floor((health.uptime_seconds||0)/60);
+
+  el.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:8px;height:8px;border-radius:50%;background:${online?'var(--green)':'var(--red)'};box-shadow:0 0 6px ${online?'var(--green)':'var(--red)'}"></div>
+        <span style="font-weight:700;color:${online?'var(--green)':'var(--red)'}">${online?'ONLINE':'BOOTSTRAPPING'}</span>
+        <span style="color:var(--muted);font-size:11px">uptime ${uptime}m</span>
+      </div>
+      ${[
+        ['Pairs monitored', pairs],
+        ['Timeframes', tfs],
+        ['BTC market', market.toUpperCase()],
+        ['Min confidence', `${health.min_confidence||65}%`],
+        ['Deployment', '🚂 Railway'],
+      ].map(([l,v])=>`<div style="display:flex;justify-content:space-between;font-size:11px;padding:4px 0;border-bottom:1px solid var(--border)">
+        <span style="color:var(--muted)">${l}</span>
+        <span style="font-weight:600">${v}</span>
+      </div>`).join('')}
+    </div>`;
+}
+
+// ── Render signals table ──────────────────────────────────────────────────────
+function renderSignals(signals) {
+  const tbody = document.getElementById('signals-tbody');
+  if (!signals.length) {
+    tbody.innerHTML = '<tr><td colspan="9"><div class="empty">No signals in last 24h</div></td></tr>';
+    return;
+  }
+
+  const sorted = [...signals].sort((a,b)=>(b.timestamp||0)-(a.timestamp||0));
+  tbody.innerHTML = sorted.map(s => {
+    const ts  = new Date((s.timestamp||0)).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+    const st  = s.status || 'PENDING';
+    const rr  = s.rr_achieved != null ? `${s.rr_achieved>=0?'+':''}${s.rr_achieved.toFixed(2)}R`
+                                       : `${s.riskReward?.toFixed(1)||'?'}R*`;
+    const dir = s.type === 'LONG' ? 'long' : 'short';
+    const ml  = s.ml_score != null ? s.ml_score.toFixed(2) : '—';
+    const ind = s.indicators || {};
+    const strat = (ind.strategy||'?').replace('RSI_REVERSAL','RSI Rev')
+                                       .replace('EMA_PULLBACK_','EMA PB ')
+                                       .replace('CANDLE_REVERSAL','Candle Rev')
+                                       .replace('PATTERN_','Pat ').substring(0,14);
+    const stIcon = st==='WIN'?'✅':st==='LOSS'?'❌':'🟡';
+    return `<tr>
+      <td style="color:var(--muted)">${ts}</td>
+      <td style="font-weight:700">${s.pair.replace('USDT','')}</td>
+      <td style="color:var(--muted)">${s.timeframe}</td>
+      <td><span class="badge ${dir}">${s.type}</span></td>
+      <td>${s.confidence}%</td>
+      <td style="color:var(--muted)">${ml}</td>
+      <td style="font-size:11px;color:var(--muted)">${strat}</td>
+      <td><span class="badge ${st.toLowerCase()}">${stIcon} ${st}</span></td>
+      <td style="font-weight:700;color:${rr.startsWith('+')?'var(--green)':rr.startsWith('-')?'var(--red)':'var(--muted)'}">${rr}</td>
+    </tr>`;
+  }).join('');
+}
+
+// ── Auto evening fetch (fires at 8 PM local time) ─────────────────────────────
+function autoFetch() {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer=null; alert('Auto fetch stopped'); return; }
+  const check = () => {
+    const now = new Date();
+    if (now.getHours() === 20 && now.getMinutes() === 0) {
+      fetchData();
+    }
+  };
+  autoTimer = setInterval(check, 60000);
+  alert('Auto fetch enabled — will refresh at 8:00 PM daily');
+}
+
+// ── Manual refresh on URL enter ───────────────────────────────────────────────
+document.getElementById('engine-url').addEventListener('keydown', e => {
+  if (e.key === 'Enter') saveUrl();
+});
+</script>
+</body>
+</html>
