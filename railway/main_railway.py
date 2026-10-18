@@ -62,17 +62,17 @@ log = logging.getLogger('railway-engine')
 
 # ── Config ────────────────────────────────────────────────────────────────────
 PORT           = int(os.environ.get('PORT', 8732))
-MIN_CONFIDENCE = 65
-BLOCK_CONF_LO  = 75
-BLOCK_CONF_HI  = 85
+MIN_CONFIDENCE = 70
+BLOCK_CONF_LO  = 85
+BLOCK_CONF_HI  = 90
 
 # 3 TFs only — 15m/30m removed: live WR was 14% (disaster)
-TIMEFRAMES     = ['1h', '4h', '6h']
+TIMEFRAMES     = ['4h', '6h']   # 1h also blocked: live 1h RSI = 25% WR (2W/6L)
 
-# ML thresholds per TF
-ML_THRESH = {'1h': 0.50, '4h': 0.44, '6h': 0.44}
-# Raised EMA PB ML threshold (worst performing strategy)
-ML_THRESH_EMA_PB = 0.52
+# ML thresholds per TF — raised from 0.44-0.52 (live data: ML<0.56 = 18% WR)
+ML_THRESH = {'4h': 0.56, '6h': 0.56}
+# EMA PB ML threshold
+ML_THRESH_EMA_PB = 0.56
 
 # Trailing parameters (must match local engine)
 TRAIL_ACTIVATE_R_LOCAL = 1.8
@@ -238,9 +238,70 @@ def get_performance():
 def ml_stats():
     return get_ml_stats()
 
+@app.get('/rsi-heatmap')
+async def rsi_heatmap():
+    """RSI values for all monitored pairs — used by the Vercel website heatmap."""
+    result = []
+    async with aiohttp.ClientSession() as session:
+        sem = asyncio.Semaphore(10)
+
+        async def get_rsi(pair):
+            async with sem:
+                # Use candle_store first (already loaded, no extra request)
+                key_1h = f'{pair}_1h'
+                candles = candle_store.get(key_1h, [])
+                if len(candles) >= 20:
+                    closes = np.array([c['close'] for c in candles], dtype=np.float64)
+                    rsi_arr = talib.RSI(closes, timeperiod=14)
+                    rsi_1h  = float(rsi_arr[-1]) if not np.isnan(rsi_arr[-1]) else None
+                else:
+                    # Fallback: fetch from Binance
+                    try:
+                        url = f'{_binance_rest}/klines?symbol={pair}&interval=1h&limit=50'
+                        async with session.get(url, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                            if r.status != 200:
+                                return
+                            data = await r.json()
+                        closes = np.array([float(c[4]) for c in data], dtype=np.float64)
+                        rsi_arr = talib.RSI(closes, timeperiod=14)
+                        rsi_1h  = float(rsi_arr[-1]) if not np.isnan(rsi_arr[-1]) else None
+                    except Exception:
+                        return
+
+                if rsi_1h is None:
+                    return
+
+                # Also get 4h RSI from candle_store
+                key_4h = f'{pair}_4h'
+                candles_4h = candle_store.get(key_4h, [])
+                rsi_4h = None
+                if len(candles_4h) >= 20:
+                    c4 = np.array([c['close'] for c in candles_4h], dtype=np.float64)
+                    r4 = talib.RSI(c4, timeperiod=14)
+                    rsi_4h = float(r4[-1]) if not np.isnan(r4[-1]) else None
+
+                zone = ('OVERSOLD' if rsi_1h <= 30 else
+                        'OVERBOUGHT' if rsi_1h >= 70 else 'NEUTRAL')
+
+                result.append({
+                    'pair':        pair,
+                    'rsi_primary': round(rsi_1h, 1),
+                    'rsi': {
+                        '1h': round(rsi_1h, 1),
+                        '4h': round(rsi_4h, 1) if rsi_4h else None,
+                    },
+                    'zone': zone,
+                })
+
+        await asyncio.gather(*[get_rsi(p) for p in PAIRS])
+
+    result.sort(key=lambda x: x['rsi_primary'])
+    return {'pairs': result, 'updated': int(time.time() * 1000), 'count': len(result)}
+
+@app.get('/scan')
 @app.post('/scan')
 async def manual_scan():
-    """Trigger a one-shot analysis of all pairs (useful for testing)."""
+    """Trigger a one-shot analysis of all pairs (GET or POST)."""
     fired = 0
     for pair in PAIRS:
         for tf in TIMEFRAMES:

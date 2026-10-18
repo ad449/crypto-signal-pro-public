@@ -169,17 +169,25 @@ PAIRS: List[str] = []
 # Drop 1h (58.8%) and 1d (33%)
 TIMEFRAMES = ['15m', '30m', '1h', '4h', '6h']  # 15m scalping + 1h EMA PB (56.5% WR) + 4h/6h highest WR
 
-# Minimum confidence — data analysis shows 75-85% range has worst WR (38-49%)
-# Only allow: 70-75% (64.7% WR) OR 86%+ (60%+ WR) — skip the 75-85 dead zone
-MIN_CONFIDENCE    = 65   # absolute minimum
-# Confidence dead zone — data-proven: 75-85% conf = 46-48% WR on 1108 signals
-# Only 65-75% (67% WR) and 86%+ (55%+ WR) are worth trading
-BLOCK_CONF_LO     = 75   # block this range
-BLOCK_CONF_HI     = 85   # (75-85% = dead zone, statistically proven)
+# Minimum confidence — live data proves two distinct dead zones:
+# 65-70%:  0% WR (0W/2L)   — too low confidence
+# 80-85%: 26% WR (6W/17L)  — marginally better but still losing
+# 85-90%: 13% WR (4W/27L)  — DEAD ZONE — worse than random
+# Good zones: 70-80% (63.6% WR) and 90%+ (22% WR — small sample but better)
+MIN_CONFIDENCE    = 70   # raised from 65 — sub-70 has 0% WR
 
-# Per-TF ML thresholds — higher TFs have proven better signal quality
-# 4h/6h RSI = 62% WR, so lower bar; 15m/30m = 43% WR, so higher bar
-ML_THRESH = {'15m': 0.56, '30m': 0.54, '1h': 0.48, '4h': 0.44, '6h': 0.44}
+# Block two dead zones proven by live signal data:
+# Zone 1: 80-90 for RSI on 1h (too noisy on small TF)
+# Zone 2: 85-90 across all strategies (12.9% WR — worse than coin flip)
+BLOCK_CONF_LO     = 85   # updated from 75 — 75-84 now ALLOWED (63.6% WR)
+BLOCK_CONF_HI     = 90   # block 85-89% dead zone (12.9% WR live data)
+
+# Per-TF ML thresholds — RAISED based on live signal performance:
+# ML 0.40-0.55 = 18.2% WR (dead zone) → raise minimum to 0.56
+# ML 0.55-0.60 = 37.5% WR             → acceptable
+# ML 0.60-0.70 = 50.0% WR             → good
+# ML 0.70+     = 40.0% WR             → good (small sample)
+ML_THRESH = {'15m': 0.58, '30m': 0.57, '1h': 0.57, '4h': 0.56, '6h': 0.56}
 
 TF_TO_BINANCE = {
     '1m':'1m','5m':'5m','15m':'15m','30m':'30m',
@@ -1107,9 +1115,12 @@ async def run_analysis(pair: str, tf: str):
         # Get 5m candles for 15m entry confirmation
         candles_5m = None  # 5m timeframe removed from engine
 
-        # RSI Reversal: only run on 1h/4h/6h — 15m=43% WR, 30m=45% WR (proven losers)
-        # 1h=67% WR, 4h=62% WR, 6h=62% WR — only fire on higher TFs
-        RSI_ALLOWED_TF = {'1h', '4h', '6h'}
+        # RSI Reversal: only run on 4h/6h — live data:
+        # 1h = 25.0% WR (2W/6L)  — losing, not worth the risk
+        # 4h = 62.5% WR (10W/6L) — strong ✅
+        # 6h = 50.0% WR (3W/3L)  — acceptable ✅
+        # 15m/30m already blocked above
+        RSI_ALLOWED_TF = {'4h', '6h'}
         if tf not in RSI_ALLOWED_TF:
             signals = []
         else:
@@ -1297,7 +1308,7 @@ async def run_analysis(pair: str, tf: str):
                     _, ml_score, _ = is_signal_approved(pb)
                     pb['ml_score'] = round(ml_score, 3)
                     pb['indicators']['ml_score'] = round(ml_score, 3)
-                    pb_ml_thresh = 0.52   # raised from 0.46 — EMA PB needs stronger ML confirmation
+                    pb_ml_thresh = 0.56   # raised from 0.52 — live data: ML 0.50-0.55 = 11.1% WR
                     if ml_score < pb_ml_thresh:
                         log.info(f"[ML BLOCK] EMA PB {pair} {tf} score={ml_score:.3f} < {pb_ml_thresh}")
                         continue
@@ -1375,7 +1386,7 @@ async def run_analysis(pair: str, tf: str):
                     tf_s_b = {'4h': 14400, '6h': 21600}[tf]
                     if time.time() - bs['candleTime'] > 4 * tf_s_b: continue
                     # ML score
-                    ml_thresh_b = ML_THRESH.get(tf, 0.44)
+                    ml_thresh_b = ML_THRESH.get(tf, 0.56)   # Bear PB: same raised threshold
                     _, ml_score_b, _ = is_signal_approved(bs)
                     bs['ml_score'] = round(ml_score_b, 3)
                     bs['indicators']['ml_score'] = round(ml_score_b, 3)
@@ -1593,10 +1604,13 @@ async def check_outcomes():
                         status = 'LOSS'
                         rr = abs(rr) * -1
                         log.info(f"[OUTCOME] LOSS {row['pair']} {row['type']} R:{rr}")
-                        # Set 4-hour cooldown so we don't re-enter same downtrending pair
+                        # Set cooldown = 2× candle period so we don't re-enter same
+                        # downtrending pair immediately after a loss
+                        # 4h TF → 8h cooldown | 6h TF → 12h cooldown
+                        tf_secs_cd = {'1h':3600,'4h':14400,'6h':21600}.get(row['timeframe'], 14400)
                         cooldown_key = f"cooldown_{row['pair']}_{row['timeframe']}"
-                        last_signal[cooldown_key] = time.time() + 4 * 3600
-                        log.info(f"[COOLDOWN] {row['pair']} {row['timeframe']} locked for 4h after LOSS")
+                        last_signal[cooldown_key] = time.time() + 2 * tf_secs_cd
+                        log.info(f"[COOLDOWN] {row['pair']} {row['timeframe']} locked for {2*tf_secs_cd//3600}h after LOSS")
                     update_signal_outcome(row['id'], status, effective_sl, rr)
                     resolved = True; break
 
