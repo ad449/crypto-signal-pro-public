@@ -136,16 +136,28 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # GATE 2: Full bear EMA stack (EMA7 < EMA21 < EMA50)
+    # Guard against uninitialized EMA50 = 0
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     full_bear_stack = e7 < e21 < e50
-    if not full_bear_stack:
+    if not full_bear_stack or e50 < close * 0.5:
         return []
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # GATE 3: Price must not be at extreme oversold (RSI < 30)
-    # If RSI < 30 the move is exhausted — not a bounce SHORT entry
+    # GATE 3: RSI 45-65 = pullback bounce zone (NOT oversold)
+    # RSI < 45 = still oversold = not a bounce entry (JSTUSDT fix)
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    if cur_rsi < 30:
+    if cur_rsi < 45 or cur_rsi > 65:
+        return []
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # GATE 4: ADX > 20 — trending market required (JSTUSDT had ADX=15)
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    try:
+        adx_arr = talib.ADX(highs, lows, closes, timeperiod=14)
+        cur_adx = float(adx_arr[i]) if not np.isnan(adx_arr[i]) else 0
+    except Exception:
+        cur_adx = 0
+    if cur_adx < 20:
         return []
 
     # ── Derived conditions ────────────────────────────────────────────────────
@@ -169,7 +181,7 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
         rsi_peaked = (cur_rsi < rsi[i-1] and rsi[i-1] >= rsi[i-2])
 
     # RSI in bounce zone (not oversold — this IS a bounce)
-    rsi_in_bounce = 30 <= cur_rsi <= 62
+    rsi_in_bounce = 45 <= cur_rsi <= 65
 
     # Bearish candle patterns
     reversal_names = []

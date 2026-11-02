@@ -133,17 +133,32 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # GATE 2: Full bear EMA stack (EMA7 < EMA21 < EMA50)
+    # Guard against uninitialized EMA50 = 0 passing as "below EMA21"
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     full_bear_stack = e7 < e21 < e50
-    if not full_bear_stack:
+    if not full_bear_stack or e50 < close * 0.5:  # e50=0 or absurdly low = not loaded
         return []
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # GATE 3: Price must not be at extreme oversold (RSI < 30)
-    # If RSI < 30 the move is exhausted — not a bounce SHORT entry
+    # GATE 3: Price must be in BOUNCE zone — RSI 45-62 (pullback into resistance)
+    # RSI < 45 = still oversold/declining = not a bounce, not an EMA touch entry
+    # RSI > 62 = already in mid-range = handled by RSI Reversal strategy instead
+    # ROOT CAUSE OF JSTUSDT LOSS: RSI was 39-40 (oversold) — no room to fall further
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    if cur_rsi < 30:
+    if cur_rsi < 45 or cur_rsi > 65:
         return []
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # GATE 4: ADX > 20 — must be a TRENDING market, not ranging
+    # ROOT CAUSE OF JSTUSDT LOSS: ADX=15 = dead flat = EMA touches are just noise
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    try:
+        adx_arr = talib.ADX(highs, lows, closes, timeperiod=14)
+        cur_adx = float(adx_arr[i]) if not np.isnan(adx_arr[i]) else 0
+    except Exception:
+        cur_adx = 0
+    if cur_adx < 20:
+        return []   # ranging market — EMA touches are unreliable
 
     # ── Derived conditions ────────────────────────────────────────────────────
 
@@ -166,7 +181,7 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
         rsi_peaked = (cur_rsi < rsi[i-1] and rsi[i-1] >= rsi[i-2])
 
     # RSI in bounce zone (not oversold — this IS a bounce)
-    rsi_in_bounce = 30 <= cur_rsi <= 62
+    rsi_in_bounce = 45 <= cur_rsi <= 65   # raised lower bound from 30 → 45 (JSTUSDT fix)
 
     # Bearish candle patterns
     reversal_names = []
