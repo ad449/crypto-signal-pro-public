@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>How AI Crypto Trading Signals Work — Machine Learning + EMA + RSI | Crypto Signal Pro</title>
+  <meta name="description" content="How our AI crypto trading signal engine works. Random Forest ML model, EMA pullback detection, RSI confluence, BTC regime filtering — all explained with real data and honest numbers."/>
+  <meta name="keywords" content="how crypto signals work, AI crypto signals explained, machine learning trading signals, crypto signal algorithm, RSI EMA signal detection, BTC regime filter, crypto trading bot explained, random forest trading crypto"/>
+  <meta name="author" content="AD Veeha"/>
+  <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large"/>
+  <link rel="canonical" href="https://crypto-trading-signals-eta.vercel.app/how-it-works.html"/>
+  <meta property="og:type" content="article"/>
+  <meta property="og:url" content="https://crypto-trading-signals-eta.vercel.app/how-it-works.html"/>
+  <meta property="og:title" content="How AI Crypto Trading Signals Actually Work — Full Technical Explanation"/>
+  <meta property="og:description" content="Behind the scenes of a real crypto signal engine. WebSocket data, 5 strategies, Random Forest ML, BTC regime detection."/>
+  <script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"TechArticle","headline":"How AI Crypto Trading Signals Work","author":{"@type":"Person","name":"AD Veeha"},"publisher":{"@type":"Organization","name":"Crypto Signal Pro"},"datePublished":"2026-11-01","dateModified":"2026-11-20"}</script>
+  <style>
+    :root{--bg:#0a0e17;--bg2:#0d1117;--bg3:#161b22;--bg4:#1c2128;--border:#21262d;--border2:#30363d;--text:#e6edf3;--dim:#7d8590;--accent:#58a6ff;--long:#3fb950;--short:#f85149;--gold:#d29922}
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;line-height:1.75}
+    a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+    nav{display:flex;justify-content:space-between;align-items:center;padding:14px 24px;background:var(--bg2);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:100;gap:12px;flex-wrap:wrap}
+    .nav-logo{font-size:15px;font-weight:800;color:var(--text)} .nav-logo span{color:var(--accent)}
+    .nav-links{display:flex;gap:6px;flex-wrap:wrap}
+    .nl{padding:5px 11px;border-radius:6px;border:1px solid var(--border2);background:transparent;color:var(--dim);font-size:11px;font-weight:600;transition:all .15s}
+    .nl:hover,.nl.on{border-color:var(--accent);color:var(--accent);text-decoration:none}
+    .hero{max-width:720px;margin:0 auto;padding:68px 24px 48px}
+    .eyebrow{font-size:12px;font-weight:700;color:#a371f7;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:16px}
+    h1{font-size:clamp(28px,5vw,46px);font-weight:900;line-height:1.1;letter-spacing:-1px;margin-bottom:16px}
+    h1 em{font-style:normal;color:var(--accent)}
+    .byline{font-size:13px;color:var(--dim);margin-bottom:24px}
+    .lede{font-size:17px;color:#8b97a8;line-height:1.65}
+    .lede strong{color:var(--text)}
+    .wrap{max-width:720px;margin:0 auto;padding:48px 24px 100px}
+    h2{font-size:24px;font-weight:800;margin:52px 0 14px;line-height:1.2}
+    h2 mark{background:transparent;color:var(--accent)}
+    h3{font-size:16px;font-weight:700;margin:28px 0 10px}
+    p{font-size:15px;color:#9ba8b5;margin-bottom:16px;line-height:1.75}
+    p strong{color:var(--text)}
+    hr{border:none;border-top:1px solid var(--border);margin:48px 0}
+    .pipeline{position:relative;margin:28px 0}
+    .pipeline::before{content:'';position:absolute;left:20px;top:40px;bottom:40px;width:1px;background:var(--border2)}
+    .pstep{display:flex;gap:18px;margin-bottom:28px;position:relative}
+    .pstep:last-child{margin-bottom:0}
+    .pnum{width:40px;height:40px;border-radius:50%;background:var(--bg3);border:1.5px solid var(--border2);display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;flex-shrink:0;z-index:1;color:var(--accent)}
+    .pbody{padding-top:8px}
+    .pbody h3{margin-top:0;margin-bottom:8px;font-size:16px}
+    .pbody p{margin:0;font-size:14px;color:var(--dim)}
+    .strat-list{margin:20px 0;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+    .strat-item{padding:16px 20px;border-bottom:1px solid var(--border);display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:start}
+    .strat-item:last-child{border-bottom:none}
+    .strat-icon{font-size:20px;padding-top:2px}
+    .strat-name{font-size:14px;font-weight:700;margin-bottom:4px}
+    .strat-desc{font-size:13px;color:var(--dim);line-height:1.5}
+    .strat-wr{text-align:right;white-space:nowrap}
+    .strat-wr-num{font-size:16px;font-weight:800}
+    .strat-wr-lbl{font-size:10px;color:var(--dim);text-transform:uppercase}
+    .ml-block{background:var(--bg3);border:1px solid var(--border2);border-radius:12px;padding:22px;margin:20px 0}
+    .ml-block h3{margin-top:0;margin-bottom:16px;font-size:16px}
+    .ml-feat{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border);font-size:13px}
+    .ml-feat:last-child{border-bottom:none;padding-bottom:0}
+    .ml-name{color:var(--dim)}
+    .ml-imp{font-weight:700}
+    .ml-imp.hi{color:var(--long)}
+    .ml-imp.md{color:var(--gold)}
+    .ml-imp.lo{color:var(--dim)}
+    .honest-box{background:rgba(248,81,73,.04);border:1px solid rgba(248,81,73,.2);border-radius:10px;padding:20px;margin:24px 0}
+    .honest-box h3{margin-top:0;margin-bottom:10px;font-size:15px;color:var(--short)}
+    .honest-box p{margin:0;font-size:14px;color:#9ba8b5}
+    code{background:var(--bg4);border:1px solid var(--border2);padding:2px 7px;border-radius:4px;font-family:monospace;font-size:13px;color:var(--accent)}
+    .code-block{background:var(--bg2);border:1px solid var(--border2);border-radius:8px;padding:16px 20px;font-family:monospace;font-size:13px;color:#adbac7;overflow-x:auto;margin:16px 0;line-height:1.6}
+    footer{border-top:1px solid var(--border);padding:32px 24px;text-align:center;font-size:12px;color:var(--dim)}
+    footer a{color:var(--dim)} footer a:hover{color:var(--accent)}
+    .foot-links{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin-bottom:10px}
+  </style>
+</head>
+<body>
+<nav>
+  <a class="nav-logo" href="/">⚡ Crypto Signal <span>Pro</span></a>
+  <div class="nav-links">
+    <a class="nl" href="/signals.html">Signals</a>
+    <a class="nl" href="/strategy.html">Strategy</a>
+    <a class="nl" href="/binance-futures.html">Binance Futures</a>
+    <a class="nl on" href="/how-it-works.html">How It Works</a>
+    <a class="nl" href="/about.html">About</a>
+    <a class="nl" href="/" style="border-color:rgba(88,166,255,.4);color:var(--accent)">Live →</a>
+  </div>
+</nav>
+
+<div class="hero">
+  <div class="eyebrow">Technical explanation · No buzzwords</div>
+  <h1>How the signal engine<br><em>actually works</em></h1>
+  <div class="byline">AD Veeha · November 2026 · ~10 min read</div>
+  <p class="lede">I'll be honest: when I first started building this, I tried to make it more "AI" than it needed to be. After about six months of real trades, I cut a lot of the complexity. What survived is what actually worked. Here's what's running right now.</p>
+</div>
+
+<div class="wrap">
+
+  <h2>The <mark>pipeline</mark> from raw data to signal</h2>
+  <p>Every signal goes through 6 stages. Most candidate signals get killed somewhere in this process — which is the point.</p>
+
+  <div class="pipeline">
+    <div class="pstep">
+      <div class="pnum">1</div>
+      <div class="pbody">
+        <h3>Binance WebSocket — raw OHLCV data</h3>
+        <p>The engine keeps persistent WebSocket connections to Binance, streaming candlestick data for 350+ USDT pairs across 4 timeframes: 15m, 30m, 4h, 6h. Every time a candle closes, it fires an analysis job for that pair/timeframe. At peak load that's about 350 × 4 = 1,400 analysis events per candle period.</p>
+      </div>
+    </div>
+    <div class="pstep">
+      <div class="pnum">2</div>
+      <div class="pbody">
+        <h3>BTC regime check — the master gate</h3>
+        <p>Before any strategy touches the data, the engine checks BTC's market regime. This runs every 2 hours and caches the result. If BTC is below its daily EMA20 and EMA50 — bear mode, SHORT only. This check alone eliminates the most losing signals. It killed roughly 60% of bad signals in backtesting.</p>
+      </div>
+    </div>
+    <div class="pstep">
+      <div class="pnum">3</div>
+      <div class="pbody">
+        <h3>Strategy detection — 5 strategies run in parallel</h3>
+        <p>Five strategies check their conditions on each candle close. If any fires, it creates a candidate signal with entry, SL, TP, confidence score, and all indicator values. Most candles produce zero candidates — a signal firing on 1 in 500 candles is roughly normal for the EMA pullback strategy.</p>
+      </div>
+    </div>
+    <div class="pstep">
+      <div class="pnum">4</div>
+      <div class="pbody">
+        <h3>ML scoring — Random Forest filter</h3>
+        <p>Every candidate signal gets scored by a Random Forest classifier (0-1 probability). The model is trained on past signal outcomes stored in the SQLite database. Signals below 0.60 are blocked. This rejects roughly 35% of signals that passed the strategy gates. It's not perfect but it's measurably better than nothing — the rejected signals had about 42% WR historically.</p>
+      </div>
+    </div>
+    <div class="pstep">
+      <div class="pnum">5</div>
+      <div class="pbody">
+        <h3>Deduplication — cooldown window</h3>
+        <p>A dedup check prevents the same pair/direction from firing more than once within 5 candle periods. Without this, a trending move generates a pile of signals at every candle — which aren't independent opportunities, they're all the same trade. The pattern engine uses a 6-hour dedup window per pattern type.</p>
+      </div>
+    </div>
+    <div class="pstep">
+      <div class="pnum">6</div>
+      <div class="pbody">
+        <h3>Delivery — database, extension, web</h3>
+        <p>Approved signals save to SQLite with entry, SL, TP, confidence, tier, and all indicator values. The browser extension polls <code>/signals</code> every 5 seconds. The website connects via ngrok tunnel. Desktop notification fires immediately on signal detection.</p>
+      </div>
+    </div>
+  </div>
+
+  <hr/>
+
+  <h2>The 5 <mark>strategies</mark></h2>
+  <div class="strat-list">
+    <div class="strat-item">
+      <div class="strat-icon">🐻</div>
+      <div>
+        <div class="strat-name">EMA Bear Pullback</div>
+        <div class="strat-desc">SHORT only · 4h + 6h · Price bounces to EMA21/50 in a downtrend and gets rejected. Needs full bear EMA stack, RSI 42-58, MACD negative, bearish candle pattern at the EMA touch.</div>
+      </div>
+      <div class="strat-wr">
+        <div class="strat-wr-num" style="color:var(--long)">65.5%</div>
+        <div class="strat-wr-lbl">live WR</div>
+      </div>
+    </div>
+    <div class="strat-item">
+      <div class="strat-icon">🐂</div>
+      <div>
+        <div class="strat-name">EMA Bull Pullback</div>
+        <div class="strat-desc">LONG only · 4h + 6h · Bull mode only. Price dips to EMA21/50 and bounces. Full bull stack, RSI 35-52 declining 8+ points from recent high, MACD rising, bullish reversal candle.</div>
+      </div>
+      <div class="strat-wr">
+        <div class="strat-wr-num" style="color:var(--long)">66.7%</div>
+        <div class="strat-wr-lbl">live WR</div>
+      </div>
+    </div>
+    <div class="strat-item">
+      <div class="strat-icon">🕯️</div>
+      <div>
+        <div class="strat-name">Candle Reversal</div>
+        <div class="strat-desc">LONG only · 4h + 6h · Counter-trend. Hammer, bullish engulfing, or morning star in oversold territory (RSI 28-38). Volume spike required. Works in bear markets as a bounce play.</div>
+      </div>
+      <div class="strat-wr">
+        <div class="strat-wr-num" style="color:var(--long)">63.6%</div>
+        <div class="strat-wr-lbl">backtest</div>
+      </div>
+    </div>
+    <div class="strat-item">
+      <div class="strat-icon">⚡</div>
+      <div>
+        <div class="strat-name">30m EMA Pullback</div>
+        <div class="strat-desc">Both directions · 30m · Faster version. RSI sweet spot 47-54 (backtest showed 100% WR in that zone). Candle pattern + volume both required — 30m is noisy without them.</div>
+      </div>
+      <div class="strat-wr">
+        <div class="strat-wr-num" style="color:var(--gold)">69.6%</div>
+        <div class="strat-wr-lbl">backtest</div>
+      </div>
+    </div>
+    <div class="strat-item">
+      <div class="strat-icon">📐</div>
+      <div>
+        <div class="strat-name">Chart Pattern Engine</div>
+        <div class="strat-desc">Both directions · all TFs · H&S, Inv H&S, Double Top/Bottom, Bull/Bear Flag, Triangles, Wedges. Requires breakout candle + volume spike + RSI confirmation. BTC alignment ±8 confidence.</div>
+      </div>
+      <div class="strat-wr">
+        <div class="strat-wr-num" style="color:var(--dim)">varies</div>
+        <div class="strat-wr-lbl">live WR</div>
+      </div>
+    </div>
+  </div>
+
+  <hr/>
+
+  <h2>The ML <mark>scorer</mark> — what it does and doesn't do</h2>
+  <p>The Random Forest model uses 15 features from each signal to predict WIN or LOSS probability. It's retrained automatically as new closed signals accumulate in the database. Current state: trained on 1,151 samples, out-of-bag score 0.626.</p>
+
+  <div class="ml-block">
+    <h3>Feature importance (approximate)</h3>
+    <div class="ml-feat"><span class="ml-name">RSI value at entry</span><span class="ml-imp hi">High</span></div>
+    <div class="ml-feat"><span class="ml-name">ADX strength</span><span class="ml-imp hi">High</span></div>
+    <div class="ml-feat"><span class="ml-name">EMA20 slope</span><span class="ml-imp hi">High</span></div>
+    <div class="ml-feat"><span class="ml-name">Hour of day (PKT timezone)</span><span class="ml-imp md">Medium</span></div>
+    <div class="ml-feat"><span class="ml-name">Volume ratio vs 20-bar avg</span><span class="ml-imp md">Medium</span></div>
+    <div class="ml-feat"><span class="ml-name">Signal confidence score</span><span class="ml-imp md">Medium</span></div>
+    <div class="ml-feat"><span class="ml-name">Timeframe</span><span class="ml-imp md">Medium</span></div>
+    <div class="ml-feat"><span class="ml-name">Pattern score</span><span class="ml-imp md">Medium</span></div>
+    <div class="ml-feat"><span class="ml-name">Bollinger Band position</span><span class="ml-imp lo">Low</span></div>
+    <div class="ml-feat"><span class="ml-name">MACD cross boolean</span><span class="ml-imp lo">Low</span></div>
+  </div>
+
+  <div class="honest-box">
+    <h3>Honest note on the ML model</h3>
+    <p>OOB score of 0.626 isn't impressive — it's about 12-13% above random chance. The ML filter isn't the magic ingredient here. The strategy rules are doing most of the work. The ML layer just catches some additional bad signals that look good on paper but historically underperform. With more data (aim for 3,000+ signals) it should improve.</p>
+  </div>
+
+  <hr/>
+
+  <h2>What I tried that <mark>didn't work</mark></h2>
+  <p>I spent weeks testing strategies that ended up not making the cut. Being specific about failures is more useful than only talking about what works:</p>
+  <p><strong>15m EMA crossover (EMA9 × EMA21):</strong> 28.6% win rate across 1,128 signals. Even with volume and trend filters it stayed around 27-29%. Too much noise at that timeframe — by the time the cross is confirmed, the move is already 60% done.</p>
+  <p><strong>RSI divergence on 15m:</strong> Only 27 signals in 52 days. SHORT-only showed 57% WR with +5R, but 7 signals is not statistically meaningful. LONG divergence was 5% WR — a disaster. Not added.</p>
+  <p><strong>Breakdown continuation SHORT:</strong> Designed for crash markets. Best result was 36% WR. The problem: breakdown candles in a crash reverse violently. By the time all gates pass, the move has already happened.</p>
+  <p>All three backtest files are in the GitHub repo if you want to look at the analysis in detail.</p>
+
+  <hr/>
+
+  <h2>Open source — <mark>run it yourself</mark></h2>
+  <p>The entire engine is on GitHub. You can clone it and run it locally on any Linux machine. No Binance API keys needed — it only uses public endpoints.</p>
+  <div class="code-block">git clone https://github.com/ad449/crypto-signal-pro.git
+cd crypto-signal-pro
+bash python-engine/install.sh</div>
+  <p>The install script handles Python deps, TA-Lib compilation, Node packages, extension build, and systemd service setup. After it runs, the engine starts automatically and survives reboots. Full instructions in the <a href="https://github.com/ad449/crypto-signal-pro" target="_blank" rel="noopener">README on GitHub →</a></p>
+
+</div>
+
+<footer>
+  <div class="foot-links">
+    <a href="/">Home</a><a href="/signals.html">Signals</a><a href="/strategy.html">Strategy</a>
+    <a href="/binance-futures.html">Binance Futures</a><a href="/how-it-works.html">How It Works</a><a href="/about.html">About</a>
+  </div>
+  <div>Crypto Signal Pro · Built by <strong>AD Veeha</strong> · Pakistan 🇵🇰 · <a href="https://github.com/ad449/crypto-signal-pro" target="_blank" rel="noopener">GitHub</a></div>
+  <div style="margin-top:6px;opacity:.6">Not financial advice. Past performance doesn't guarantee future results.</div>
+</footer>
+</body>
+</html>

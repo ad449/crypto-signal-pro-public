@@ -3,18 +3,22 @@
   "buildCommand": "node build.js",
   "outputDirectory": "dist",
   "routes": [
-    { "src": "/sitemap.xml",  "dest": "/sitemap.xml"  },
-    { "src": "/robots.txt",   "dest": "/robots.txt"   },
-    { "src": "/about.html",   "dest": "/about.html"   },
-    { "src": "/(.*)",         "dest": "/index.html"   }
+    { "src": "/sitemap.xml",        "dest": "/sitemap.xml"        },
+    { "src": "/robots.txt",         "dest": "/robots.txt"         },
+    { "src": "/about.html",         "dest": "/about.html"         },
+    { "src": "/signals.html",       "dest": "/signals.html"       },
+    { "src": "/strategy.html",      "dest": "/strategy.html"      },
+    { "src": "/binance-futures.html","dest": "/binance-futures.html"},
+    { "src": "/how-it-works.html",  "dest": "/how-it-works.html"  },
+    { "src": "/(.*)",               "dest": "/index.html"         }
   ],
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
         { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+        { "key": "X-Frame-Options",        "value": "DENY"    },
+        { "key": "Cache-Control",          "value": "public, max-age=0, must-revalidate" }
       ]
     }
   ]
