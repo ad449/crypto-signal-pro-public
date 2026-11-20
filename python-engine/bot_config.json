@@ -6,6 +6,21 @@
     "api_secret": "o6bJr0jSjVJoYfHatAfRNBeiq1Po9HUzTkDvY6ZFvZpMrk1zw453d87cRu0P9vna",
     "testnet": false
   },
+  "telegram": {
+    "_setup": [
+      "Step 1: Message @BotFather on Telegram → /newbot → copy the token below",
+      "Step 2: Add your bot to a channel as Admin, or just DM it",
+      "Step 3: Send any message to the channel, then open:",
+      "  https://api.telegram.org/bot{YOUR_TOKEN}/getUpdates",
+      "  Look for 'chat': {'id': -100xxxxxxxxxx} — that is your chat_id",
+      "Step 4: Set enabled: true — signals start flowing immediately",
+      "Proxy: if Telegram is blocked, set proxy to socks5://127.0.0.1:9050 (Tor) or your VPN proxy"
+    ],
+    "token": "9026357662:AAGzBasZlqCVOKo5K2VSJbxU32aU0Jyxlhc",
+    "chat_id": "-1004358038833",
+    "enabled": true,
+    "proxy": ""
+  },
   "plan": {
     "capital": 65.0,
     "risk_pct": 0.02,

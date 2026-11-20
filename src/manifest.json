@@ -8,7 +8,7 @@
       "strict_min_version": "109.0"
     }
   },
-  "content_security_policy": "script-src 'self'; object-src 'self'; connect-src 'self' http://localhost:8732 http://127.0.0.1:8732 https://api.binance.com wss://stream.binance.com https://api.ipify.org",
+  "content_security_policy": "script-src 'self'; object-src 'self'; connect-src 'self' http://localhost:8732 http://127.0.0.1:8732 http://0.0.0.0:8732 https://api.binance.com wss://stream.binance.com https://api.ipify.org",
   "permissions": [
     "storage",
     "alarms",
@@ -37,6 +37,7 @@
     "workers/*.js",
     "icons/*.png",
     "performance.html",
+    "chart.html",
     "dashboard.html",
     "trader.html",
     "trader.js"
@@ -62,5 +63,5 @@
       "all_frames": false
     }
   ],
-  "version": "1.3.1"
+  "version": "1.2.7"
 }

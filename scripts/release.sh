@@ -133,16 +133,11 @@ console.log('    update-server/updates.json written for v' + ver);
 
 # ── Step 6: Copy XPI to Firefox profile ──────────────────────────────────────
 echo "5️⃣  Installing to Firefox profile..."
-if [ -d "$PROFILE_DIR/extensions" ]; then
-  cp "$XPI_PATH" "$PROFILE_DIR/extensions/${EXT_ID}.xpi"
-  echo "    Copied to: $PROFILE_DIR/extensions/${EXT_ID}.xpi"
-else
-  echo "    Profile extensions dir not found — skipping direct install"
-fi
 
-# Also update the global extensions dir
+# Fix the global user extensions folder first (root cause of version rollbacks)
+mkdir -p "$HOME/.mozilla/extensions"
 cp "$XPI_PATH" "$HOME/.mozilla/extensions/${EXT_ID}.xpi"
-echo "    Copied to: $HOME/.mozilla/extensions/${EXT_ID}.xpi"
+echo "    Copied to global: $HOME/.mozilla/extensions/${EXT_ID}.xpi"
 
 # Also copy to ALL Firefox profiles to ensure update reaches every window
 for PROF_DIR in "$HOME"/.mozilla/firefox/*.default-esr "$HOME"/.mozilla/firefox/*.default; do
@@ -150,6 +145,17 @@ for PROF_DIR in "$HOME"/.mozilla/firefox/*.default-esr "$HOME"/.mozilla/firefox/
     # Remove extracted folder so Firefox can't read stale cached version
     rm -rf "$PROF_DIR/extensions/${EXT_ID}"
     cp "$XPI_PATH" "$PROF_DIR/extensions/${EXT_ID}.xpi"
+    # Clear extensions.json cache entry so Firefox re-reads XPI fresh
+    if [ -f "$PROF_DIR/extensions.json" ]; then
+      python3 -c "
+import json, shutil
+p='$PROF_DIR/extensions.json'
+shutil.copy(p, p+'.bak')
+with open(p) as f: d=json.load(f)
+d['addons'] = [a for a in d.get('addons',[]) if 'crypto-signal-pro' not in a.get('id','')]
+with open(p,'w') as f: json.dump(d,f,indent=2)
+" 2>/dev/null
+    fi
     echo "    Copied to profile: $(basename $PROF_DIR)"
   fi
 done

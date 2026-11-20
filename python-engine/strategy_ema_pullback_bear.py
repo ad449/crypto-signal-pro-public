@@ -39,8 +39,8 @@ EMA21_TOUCH_PCT = 0.015
 EMA50_TOUCH_PCT = 0.025
 
 # EMA20 slope gate: must be declining to confirm trending bear
-# Measured over 5 candles total (not per-candle) — e.g. -0.003 = -0.3% over 5 candles
-EMA20_SLOPE_MAX  = -0.003    # EMA20 must drop at least 0.3% over last 5 candles
+# Measured over 5 candles total (not per-candle) — e.g. -0.005 = -0.5% over 5 candles
+EMA20_SLOPE_MAX  = -0.005    # EMA20 must drop at least 0.5% over last 5 candles (tightened from 0.3% — shallow slopes lose)
 
 # Only fire on these timeframes (6h proven, 4h optional)
 ALLOWED_TF = {'6h', '4h'}
@@ -124,11 +124,16 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # GATE 1: EMA20 must be DECLINING — this is the trending bear gate
     # Prevents firing in ranging / sideways markets
+    # Sweet spot: -0.5% to -2.0% over last 5 candles (live data)
+    # Too shallow (<-0.5%): trend too weak to hold rejection
+    # Too steep (>-2.0%): trend overextended, prone to sharp reversals
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     if i < 5 or np.isnan(ema20[i-5]):
         return []
     ema20_slope = (e20 - ema20[i-5]) / ema20[i-5]
-    if ema20_slope > EMA20_SLOPE_MAX:  # not declining enough
+    if ema20_slope > EMA20_SLOPE_MAX:  # not declining enough (too shallow)
+        return []
+    if ema20_slope < -0.02:            # -2.0% cap: overextended trend, reversal risk
         return []
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -140,12 +145,12 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
         return []
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    # GATE 3: Price must be in BOUNCE zone — RSI 45-62 (pullback into resistance)
-    # RSI < 45 = still oversold/declining = not a bounce, not an EMA touch entry
-    # RSI > 62 = already in mid-range = handled by RSI Reversal strategy instead
-    # ROOT CAUSE OF JSTUSDT LOSS: RSI was 39-40 (oversold) — no room to fall further
+    # GATE 3: Price must be in BOUNCE zone — RSI 42-58
+    # Live data sweet spot: RSI 48-52 = 90% WR, RSI 45-48 = 44% WR
+    # RSI < 42 = deeply oversold / still falling (20-30% WR)
+    # RSI > 58 = overbought / bounce exhausted
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    if cur_rsi < 45 or cur_rsi > 65:
+    if cur_rsi < 42 or cur_rsi > 58:
         return []
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -180,8 +185,8 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
     if i >= 2 and not np.isnan(rsi[i-1]) and not np.isnan(rsi[i-2]):
         rsi_peaked = (cur_rsi < rsi[i-1] and rsi[i-1] >= rsi[i-2])
 
-    # RSI in bounce zone (not oversold — this IS a bounce)
-    rsi_in_bounce = 45 <= cur_rsi <= 65   # raised lower bound from 30 → 45 (JSTUSDT fix)
+    # RSI in bounce zone (sweet spot: 48-52 = 90% WR, acceptable: 42-58)
+    rsi_in_bounce = 42 <= cur_rsi <= 58
 
     # Bearish candle patterns
     reversal_names = []
@@ -213,18 +218,20 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
     score      = 0
     reasons    = []
 
-    # ── S1: EMA21 Touch + MACD Negative (77.1% WR on 6h) ─────────────────────
-    if touched_e21 and macd_neg and rsi_in_bounce:
+    # ── S1: EMA21 Touch + MACD Neg + Bearish Pattern + Bearish Candle ──────────
+    # v2 FIX: Require bearish candle pattern + bearish close candle
+    #   Root cause: 12 consecutive losses Nov-9 had patternScore=0 + bounce candles
+    #   Pattern confirms seller rejection; bearish close = sellers won that candle
+    if touched_e21 and macd_neg and rsi_in_bounce and has_reversal and close < opens[i]:
         setup_type = 'EMA21_TOUCH_REJECT'
-        score      = 72
+        score      = 76
         reasons.append(f"📉 Price touched EMA21 resistance, rejected (RSI {cur_rsi:.0f})")
         reasons.append(f"📊 MACD histogram negative — bear momentum confirmed")
+        reasons.append(f"🕯️ Bearish pattern: {', '.join(reversal_names[:2])}")
+        reasons.append(f"🔴 Bearish close — sellers in control")
         if macd_acc:
             score += 6
             reasons.append("📊 MACD accelerating bearish")
-        if has_reversal:
-            score += 10
-            reasons.extend(reversal_names[:2])
         if rsi_peaked:
             score += 6
             reasons.append(f"📉 RSI peaked & turning down ({cur_rsi:.0f})")
@@ -373,8 +380,8 @@ def compute_ema_pullback_bear_signals(candles: list, pair: str, timeframe: str,
             'patternScore':     len(reversal_names) * 6,
             'fvgScore':         0,
             'structScore':      score // 3,
-            'adx':              20.0,
-            'adx_strong':       False,
+            'adx':              round(cur_adx, 1),
+            'adx_strong':       cur_adx >= 25,
             'bb_pos':           0.6,
             'at_lower_bb':      False,
             'at_upper_bb':      False,

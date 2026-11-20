@@ -24,7 +24,7 @@ SyslogIdentifier=crypto-signal-engine
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=/media/adveeha/ad2/extention/python-engine
 
-MemoryMax=512M
+MemoryMax=800M
 CPUQuota=80%
 
 [Install]

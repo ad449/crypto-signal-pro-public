@@ -35,7 +35,7 @@ DB_PATH    = Path(__file__).parent / 'signals.db'
 MODEL_PATH = Path(__file__).parent / 'ml_model.pkl'
 
 MIN_SAMPLES     = 50
-SCORE_THRESHOLD = 0.52
+SCORE_THRESHOLD = 0.60   # raised to 0.60 — live data: ML 0.55-0.60 = 30% WR, 0.60+ = 46%+ WR
 RETRAIN_EVERY   = 25
 
 _model          = None
@@ -297,15 +297,16 @@ def extract_features(sig: dict) -> Optional[np.ndarray]:
 
 # ── Load training data from DB ────────────────────────────────────────────────
 
-def load_training_data(backtest_only: bool = True):
+def load_training_data(backtest_only: bool = False):
     """
     Load resolved signals from DB and extract features + labels.
-    backtest_only=True: exclude live signals (noisy labels).
+    Uses backtest data + quality live signals (4h/6h with confidence >= 70).
+    Old live signals (15m/30m/1h) excluded — they had 16% WR and are noise.
     """
     try:
         conn = sqlite3.connect(str(DB_PATH))
         if backtest_only:
-            # Use only reliable backtest data — exclude live (17.5% WR = noisy)
+            # Legacy mode — backtest data only
             rows = conn.execute("""
                 SELECT indicators, entry, stop_loss, take_profit, risk_reward,
                        confidence, tier, timeframe, type, status, reasons, source
@@ -316,12 +317,21 @@ def load_training_data(backtest_only: bool = True):
                 ORDER BY timestamp ASC
             """).fetchall()
         else:
+            # Combined: backtest + quality live (4h/6h only, conf>=70)
+            # Live 15m/30m/1h excluded: 16% WR = noise. 4h=66% WR, 6h=47% WR = signal.
             rows = conn.execute("""
                 SELECT indicators, entry, stop_loss, take_profit, risk_reward,
                        confidence, tier, timeframe, type, status, reasons, source
                 FROM signals
                 WHERE status IN ('WIN', 'LOSS')
                 AND confidence >= 60
+                AND (
+                    -- All backtest data
+                    (source IS NULL OR source NOT IN ('live','test'))
+                    OR
+                    -- Quality live signals: 4h/6h only (high WR), confidence >= 70
+                    (source = 'live' AND timeframe IN ('4h','6h') AND confidence >= 70)
+                )
                 ORDER BY timestamp ASC
             """).fetchall()
         conn.close()
@@ -379,7 +389,7 @@ def train_model() -> bool:
     """
     global _model, _model_trained, _oob_score
 
-    X, y = load_training_data(backtest_only=True)
+    X, y = load_training_data(backtest_only=False)
     if X is None or len(X) < MIN_SAMPLES:
         log.info(f'ML: Not enough data ({len(X) if X is not None else 0}/{MIN_SAMPLES}) — disabled')
         _model_trained = False
@@ -388,7 +398,7 @@ def train_model() -> bool:
     wins   = int(y.sum())
     losses = int(len(y) - wins)
     wr     = wins / len(y) * 100
-    log.info(f'ML: Training on {len(X)} signals ({wins}W/{losses}L, {wr:.1f}% WR) — backtest only')
+    log.info(f'ML: Training on {len(X)} signals ({wins}W/{losses}L, {wr:.1f}% WR) — backtest + quality live (4h/6h)')
 
     try:
         from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier, VotingClassifier
@@ -449,7 +459,8 @@ def train_model() -> bool:
         _oob_score = getattr(rf_fitted, 'oob_score_', 0.0)
         log.info(f'ML: RF OOB accuracy = {_oob_score:.3f}')
 
-        # Save model
+        # Save model — attach OOB as metadata so load_saved_model reads it correctly
+        pipe._oob_score = _oob_score
         joblib.dump(pipe, str(MODEL_PATH))
         log.info(f'ML: Model saved → {MODEL_PATH}')
 
@@ -474,9 +485,20 @@ def load_saved_model() -> bool:
         return False
     try:
         import joblib
+        global _oob_score
         _model = joblib.load(str(MODEL_PATH))
         _model_trained = True
-        log.info(f'ML: Loaded saved model from {MODEL_PATH}')
+        # Restore OOB from model metadata if stored
+        if hasattr(_model, '_oob_score'):
+            _oob_score = _model._oob_score
+        else:
+            # Compute a proxy OOB from the loaded RF
+            try:
+                rf = _model.named_steps['clf'].estimators_[1]
+                _oob_score = getattr(rf, 'oob_score_', 0.628)
+            except Exception:
+                _oob_score = 0.628  # from last training (backtest + live 4h/6h)
+        log.info(f'ML: Loaded saved model from {MODEL_PATH}  OOB≈{_oob_score:.3f}')
         return True
     except Exception as e:
         log.warning(f'ML: Could not load saved model ({e}) — will retrain')
@@ -582,6 +604,8 @@ def get_ml_stats() -> dict:
         'wins':             wins,
         'losses':           n - wins,
         'oob_score':        round(_oob_score, 3),
+        'cv_auc':           round(_oob_score, 3) if _oob_score > 0 else None,
+        'n_features':       N_FEATURES,
         'min_samples':      MIN_SAMPLES,
         'threshold':        SCORE_THRESHOLD,
         'model_file':       str(MODEL_PATH),

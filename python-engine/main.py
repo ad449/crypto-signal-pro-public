@@ -38,8 +38,19 @@ from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DIS
 from strategy_ema_pullback import compute_ema_pullback_signals
 from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
 from strategy_candle_reversal import compute_candle_reversal
+from strategy_30m import compute_30m_signals
+# ── DEMO TRADING ──────────────────────────────────────────────────────────────
+# ── DEMO TRADING ──────────────────────────────────────────────────────────────
+# $200 paper account with real Binance prices, $10 margin × 5x leverage per trade.
+from demo_trader import (init_demo, open_position as demo_open,
+                         close_manual_async as demo_close,
+                         get_account_snapshot as demo_snapshot,
+                         reset_account as demo_reset,
+                         demo_position_checker)
+'''
 from trader import (execute_trade, test_connection, get_balance,
                     get_open_positions, cancel_all_orders)
+'''
 from ml_scorer import is_signal_approved, init_scorer, get_ml_stats
 from pattern_engine import detect_patterns, PatternSignal
 from pydantic import BaseModel
@@ -59,6 +70,16 @@ def _notify_bot(sig: dict):
             fn(sig)
         except Exception as e:
             log.warning(f"Bot callback error: {e}")
+
+    # ── Demo auto-trade: open a demo position on every qualifying signal ──────
+    try:
+        result = demo_open(sig)
+        if result.get("success"):
+            log.info(f"[DEMO AUTO] {sig['type']} {sig['pair']} {sig.get('timeframe','?')} → opened")
+        elif result.get("error"):
+            log.debug(f"[DEMO AUTO] {sig['pair']} skipped: {result['error']}")
+    except Exception as e:
+        log.debug(f"[DEMO AUTO] Error: {e}")
 
 class TradeRequest(BaseModel):
     signal: dict
@@ -167,7 +188,7 @@ PAIRS: List[str] = []
 
 # Best timeframes from 7-day backtest (4h=82% WR, 6h=80.5%, 15m=71%, 30m=66%)
 # Drop 1h (58.8%) and 1d (33%)
-TIMEFRAMES = ['15m', '30m', '1h', '4h', '6h']  # 15m scalping + 1h EMA PB (56.5% WR) + 4h/6h highest WR
+TIMEFRAMES = ['15m', '30m', '4h', '6h']  # 1h removed — live data: 14.3% WR, -5.1R net
 
 # Minimum confidence — live data proves two distinct dead zones:
 # 65-70%:  0% WR (0W/2L)   — too low confidence
@@ -179,15 +200,15 @@ MIN_CONFIDENCE    = 70   # raised from 65 — sub-70 has 0% WR
 # Block two dead zones proven by live signal data:
 # Zone 1: 80-90 for RSI on 1h (too noisy on small TF)
 # Zone 2: 85-90 across all strategies (12.9% WR — worse than coin flip)
-BLOCK_CONF_LO     = 85   # updated from 75 — 75-84 now ALLOWED (63.6% WR)
-BLOCK_CONF_HI     = 90   # block 85-89% dead zone (12.9% WR live data)
+BLOCK_CONF_LO     = 80   # block 80-84% dead zone (live data: 34.6% WR, -3.8R net)
+BLOCK_CONF_HI     = 85   # unblocked 85-89% (live data: 55.6% WR, +1.9R net)
 
 # Per-TF ML thresholds — RAISED based on live signal performance:
 # ML 0.40-0.55 = 18.2% WR (dead zone) → raise minimum to 0.56
 # ML 0.55-0.60 = 37.5% WR             → acceptable
 # ML 0.60-0.70 = 50.0% WR             → good
 # ML 0.70+     = 40.0% WR             → good (small sample)
-ML_THRESH = {'15m': 0.58, '30m': 0.57, '1h': 0.57, '4h': 0.56, '6h': 0.56}
+ML_THRESH = {'15m': 0.58, '30m': 0.57, '4h': 0.60, '6h': 0.60}  # 4h/6h raised to 0.60 — ML<0.60 = 30% WR; 30m stays at 0.57
 
 TF_TO_BINANCE = {
     '1m':'1m','5m':'5m','15m':'15m','30m':'30m',
@@ -209,8 +230,10 @@ app = FastAPI(title="Crypto Signal Pro Engine", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET", "POST"],
+    allow_origin_regex=r"moz-extension://.*",
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    allow_credentials=False,
 )
 
 # ── camelCase converter ───────────────────────────────────────────────────────
@@ -410,11 +433,21 @@ async def pattern_scan_now():
 async def rsi_heatmap():
     """Return RSI values for all monitored pairs across timeframes for the dashboard."""
     import talib as _ta
+    import numpy as _np
     result = []
-    # Must match TIMEFRAMES exactly — heatmap reads from candle_store which only has these TFs
-    tf_priority = ['15m', '30m', '4h', '6h']
+    tf_priority = ['4h', '6h', '1h', '15m', '30m']
 
-    for pair in PAIRS:
+    # Use ALL pairs in candle_store, not just PAIRS (which may be filtered down)
+    # This gives heatmap coverage even when active pairs are few due to EMA200 screening
+    all_store_pairs = set()
+    for key in candle_store.keys():
+        parts = key.rsplit('_', 1)
+        if len(parts) == 2:
+            all_store_pairs.add(parts[0])
+
+    scan_pairs = sorted(all_store_pairs) if all_store_pairs else PAIRS
+
+    for pair in scan_pairs:
         entry = {"pair": pair, "rsi": {}}
         for tf in tf_priority:
             key = f"{pair}_{tf}"
@@ -423,7 +456,6 @@ async def rsi_heatmap():
                 continue
             try:
                 closes = [c['close'] for c in candles[-200:]]
-                import numpy as _np
                 arr = _np.array(closes, dtype=_np.float64)
                 rsi_arr = _ta.RSI(arr, timeperiod=14)
                 rsi_val = float(rsi_arr[-1]) if not _np.isnan(rsi_arr[-1]) else None
@@ -432,7 +464,7 @@ async def rsi_heatmap():
             except Exception:
                 pass
 
-        # Primary RSI = 15m, fallback to first available
+        # Primary RSI = 4h preferred (highest quality TF), fallback to first available
         primary = None
         for tf in tf_priority:
             if tf in entry["rsi"]:
@@ -442,7 +474,7 @@ async def rsi_heatmap():
             continue
 
         entry["rsi_primary"] = primary
-        entry["primary_tf"]  = next((tf for tf in tf_priority if tf in entry["rsi"]), "15m")
+        entry["primary_tf"]  = next((tf for tf in tf_priority if tf in entry["rsi"]), "4h")
 
         # Zone classification
         if primary >= 75:   entry["zone"] = "OVERBOUGHT"
@@ -451,13 +483,11 @@ async def rsi_heatmap():
         elif primary >= 33: entry["zone"] = "WEAK"
         else:               entry["zone"] = "OVERSOLD"
 
-        # Distance to oversold/overbought (how close to signal)
-        entry["dist_os"] = round(primary - 33, 1)   # <0 = already oversold
-        entry["dist_ob"] = round(75 - primary, 1)   # <0 = already overbought
+        entry["dist_os"] = round(primary - 33, 1)
+        entry["dist_ob"] = round(75 - primary, 1)
 
-        # Estimate candles until signal (rough: 1 candle = 15m = 900s)
         if primary > 33:
-            candles_needed = max(1, int((primary - 33) / 2))  # ~2 RSI per candle avg
+            candles_needed = max(1, int((primary - 33) / 2))
             entry["eta_candles"] = candles_needed
             entry["eta_minutes"] = candles_needed * 15
         else:
@@ -489,290 +519,100 @@ async def rsi_heatmap():
         "timestamp":   int(__import__('time').time() * 1000),
     }
 
-# ── Trading endpoints (Binance Futures via python-binance) ─────────────────────
+# ── Trading endpoints (DEMO MODE) ──────────────────────────────────────────────
+# Binance trading is disabled. trader.py / guard.py preserved for future use.
+# All trades go through demo_trader.py — $200 paper account, $10×5x per position.
 
 @app.post("/trade")
-def trade(req: TradeRequest):
-    """Execute a full trade: entry + SL + TP + trailing stop."""
-    return execute_trade(req.signal, req.config)
+def trade(req: AutoTradeRequest):
+    """Open a demo trade from a signal."""
+    return demo_open(req.signal)
 
 
 @app.post("/auto-trade")
-def auto_trade(req: AutoTradeRequest):
+async def auto_trade(req: AutoTradeRequest):
     """
-    Auto-trade endpoint — called from the Trader Dashboard.
-    1. Executes MARKET entry via trader.py
-    2. Immediately registers position with guard (no 15s wait)
-    3. Guard software-monitors SL/TP/trail every 3s
-    4. Paper mode: simulate only, return mock result
-
-    This bypasses Binance -4120 (algo order permission) by using
-    MARKET entry + software SL/TP via guard polling.
+    Auto-trade endpoint — opens a DEMO position.
+    $10 margin × 5x leverage = $50 notional per trade.
+    No Binance API keys needed — uses public prices for P&L tracking.
     """
-    import threading
-
-    sig = req.signal
-    cfg = req.config
-
-    if not cfg.get("apiKey") or not cfg.get("apiSecret"):
-        return {"success": False, "error": "API keys not configured"}
-
-    if req.paper_mode:
-        # Paper mode — return mock result
-        import time as _time
-        return {
-            "success":     True,
-            "paper_mode":  True,
-            "orderId":     f"PAPER_{int(_time.time())}",
-            "filledPrice": float(sig.get("entry", 0)),
-            "qty":         0.01,
-            "notional":    float(cfg.get("capitalPerTrade", 10)) * float(cfg.get("leverage", 5)),
-            "marginUsed":  float(cfg.get("capitalPerTrade", 10)),
-            "sl":          float(sig.get("stopLoss", 0)),
-            "tp":          float(sig.get("takeProfit", 0)),
-            "trailActivate": float(sig.get("trailActivate", 0)),
-            "monitor":     "paper",
-            "message":     "Paper trade — no real order placed",
-        }
-
-    # Real trade
-    result = execute_trade(sig, cfg)
-    if not result.get("success"):
-        return result
-
-    # Immediately register the filled position with guard
-    # so it starts monitoring without waiting for the 15s scan
-    try:
-        from guard import register_position_direct
-        pos = {
-            "symbol":    sig["pair"],
-            "side":      sig["type"],
-            "qty":       result.get("qty", 0),
-            "entry":     result.get("filledPrice", float(sig["entry"])),
-            "mark":      result.get("filledPrice", float(sig["entry"])),
-            "pnl":       0.0,
-            "leverage":  int(cfg.get("leverage", 5)),
-            "margin_type": cfg.get("marginType", "ISOLATED"),
-            "opened_at": __import__("time").time(),
-        }
-        levels = {
-            "sl":        result.get("sl",  float(sig.get("stopLoss",  0))),
-            "tp":        result.get("tp",  float(sig.get("takeProfit", 0))),
-            "trail_act": result.get("trailActivate", float(sig.get("trailActivate", 0))),
-            "trail_gap": result.get("trailDistance", float(sig.get("trailDistance", 0))),
-            "source":    f"auto-trade signal {sig.get('id','?')}",
-        }
-        threading.Thread(
-            target=register_position_direct,
-            args=(pos, levels),
-            daemon=True
-        ).start()
-        result["guard"] = "registered"
-    except Exception as e:
-        log.warning(f"Guard registration failed: {e} — guard will pick up on next scan")
-        result["guard"] = "pending-scan"
-
-    result["message"] = "Trade placed. Guard monitoring SL/TP/trail in software."
-    return result
+    return demo_open(req.signal)
 
 
 @app.get("/guard-status")
-def guard_status():
-    """Return all positions currently monitored by guard."""
-    try:
-        from guard import get_guard_status
-        return get_guard_status()
-    except Exception as e:
-        return {"error": str(e), "guards": [], "running": False}
+async def guard_status():
+    """Return demo positions status (alias for live-account positions)."""
+    snap = await demo_snapshot()
+    guards = []
+    for p in snap["open_positions"]:
+        guards.append({
+            "symbol":        p["symbol"],
+            "side":          p["side"],
+            "qty":           p["qty"],
+            "entry":         p["entry"],
+            "mark":          p["mark"],
+            "pnl":           p["pnl"],
+            "sl":            p["sl"],
+            "tp":            p["tp"],
+            "trail_act":     p["trailAct"],
+            "trail_active":  p["trail_active"],
+            "trail_sl":      p["sl"],
+            "peak":          p["mark"],
+        })
+    return {"running": len(guards) > 0, "guards": guards, "count": len(guards)}
 
 
 @app.post("/close-position")
-def close_pos(body: dict):
-    """
-    Manually close a position immediately.
-    Body: { "symbol": "BTCUSDT", "apiKey": "...", "apiSecret": "..." }
-    """
-    from trader import _signed_post, _signed_get
-    symbol     = body.get("symbol", "")
-    api_key    = body.get("apiKey", "")
-    api_secret = body.get("apiSecret", "")
-    if not symbol or not api_key or not api_secret:
-        return {"success": False, "error": "symbol, apiKey, apiSecret required"}
-    try:
-        # Get current position qty
-        pos_data = _signed_get(api_key, api_secret, "/fapi/v2/positionRisk",
-                               {"symbol": symbol})
-        pos = next((p for p in (pos_data if isinstance(pos_data, list) else [])
-                    if float(p.get("positionAmt", 0)) != 0), None)
-        if not pos:
-            return {"success": False, "error": "No open position found"}
-        qty       = abs(float(pos["positionAmt"]))
-        is_long   = float(pos["positionAmt"]) > 0
-        close_side = "SELL" if is_long else "BUY"
-        r = _signed_post(api_key, api_secret, "/fapi/v1/order", {
-            "symbol":     symbol,
-            "side":       close_side,
-            "type":       "MARKET",
-            "quantity":   str(qty),
-            "reduceOnly": "true",
-            "timestamp":  int(__import__("time").time() * 1000),
-            "recvWindow": 5000,
-        })
-        if "orderId" in r:
-            # Stop guard for this symbol
-            try:
-                from guard import stop_guard_for
-                stop_guard_for(symbol)
-            except Exception: pass
-            return {"success": True, "orderId": str(r["orderId"]),
-                    "message": f"Closed {symbol} {close_side} {qty}"}
-        return {"success": False, "error": f"{r.get('code')}: {r.get('msg')}"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+async def close_pos(body: dict):
+    """Close a demo position manually at current market price."""
+    symbol = body.get("symbol", "")
+    if not symbol:
+        return {"success": False, "error": "symbol required"}
+    return await demo_close(symbol)
 
+# ── Binance endpoints (commented out — preserved for future re-enablement) ────
+'''
 @app.post("/test-connection")
 def test_conn(req: ConnectionTestRequest):
-    """Validate API keys and return balance."""
     return test_connection(req.apiKey, req.apiSecret, req.testnet)
 
 @app.get("/balance")
 def account_balance(apiKey: str, apiSecret: str, testnet: bool = False):
-    """Get available USDT futures balance."""
     return get_balance(apiKey, apiSecret, testnet)
 
 @app.get("/positions")
 def open_positions(apiKey: str, apiSecret: str, testnet: bool = False):
-    """Get all open futures positions."""
     return get_open_positions(apiKey, apiSecret, testnet)
 
 @app.delete("/orders/{symbol}")
 def cancel_orders(symbol: str, apiKey: str, apiSecret: str, testnet: bool = False):
-    """Cancel all open orders for a symbol."""
     return cancel_all_orders(apiKey, apiSecret, symbol, testnet)
+'''
+
+@app.post("/reset-demo")
+def reset_demo():
+    """Reset demo account to $200 starting balance."""
+    return demo_reset()
 
 @app.get("/live-account")
-async def live_account(apiKey: str = "", apiSecret: str = ""):
-    """Live account status — fully async, non-blocking."""
-    import json as _json, os as _os, re as _re, concurrent.futures as _cf
+async def live_account():
+    """Demo account status — $200 paper trading with real prices."""
     try:
-        # ── Keys ──────────────────────────────────────────────────────────────
-        cfg_path = _os.path.join(_os.path.dirname(__file__), "bot_config.json")
-        cfg = {}
-        if _os.path.exists(cfg_path):
-            with open(cfg_path) as f: cfg = _json.load(f)
-        bcfg   = cfg.get("binance", cfg)
-        key    = apiKey    or bcfg.get("api_key",    cfg.get("api_key",    ""))
-        secret = apiSecret or bcfg.get("api_secret", cfg.get("api_secret", ""))
-
-        # ── Public IP (cached 5 min, async) ───────────────────────────────────
-        global _ip_cache
-        _now = time.time()
-        if _now - _ip_cache.get("ts", 0) > 300 or not _ip_cache.get("ip"):
-            try:
-                async with aiohttp.ClientSession() as _s:
-                    async with _s.get("https://api.ipify.org",
-                                      timeout=aiohttp.ClientTimeout(total=3)) as _r:
-                        _ip_cache = {"ip": (await _r.text()).strip(), "ts": _now}
-            except Exception:
-                _ip_cache = {"ip": "unavailable", "ts": _now}
-        current_ip = _ip_cache.get("ip", "")
-
-        # ── Binance (run blocking calls in thread) ────────────────────────────
-        balance = {}; positions = []; conn_error = ""
-        if key and secret:
-            loop = asyncio.get_event_loop()
-            try:
-                with _cf.ThreadPoolExecutor(max_workers=2) as ex:
-                    b_f = loop.run_in_executor(ex, get_balance, key, secret, False)
-                    p_f = loop.run_in_executor(ex, get_open_positions, key, secret, False)
-                    b_r, p_r = await asyncio.gather(b_f, p_f, return_exceptions=True)
-                if isinstance(b_r, Exception): conn_error = str(b_r)
-                else: balance = b_r or {}
-                if not isinstance(p_r, Exception):
-                    positions = p_r if isinstance(p_r, list) else p_r.get("positions", [])
-            except Exception as ex: conn_error = str(ex)
-        else:
-            conn_error = "No API keys configured"
-
-        # ── Guard status ───────────────────────────────────────────────────────
-        guard_running = False
-        try:
-            import subprocess as _sp
-            rr = _sp.run(["systemctl","is-active","crypto-signal-guard"],
-                         capture_output=True, text=True, timeout=2)
-            guard_running = rr.stdout.strip() == "active"
-        except Exception: pass
-
-        # ── Parse guard log ────────────────────────────────────────────────────
-        recent_trades = []; wins = 0; losses = 0; total_pnl = 0.0
-        log_path = _os.path.join(_os.path.dirname(__file__), "guard_trades.log")
-        if _os.path.exists(log_path):
-            try:
-                with open(log_path) as f: lines = f.readlines()[-40:]
-                for line in lines:
-                    line = line.strip()
-                    if not line: continue
-                    try:
-                        sm = _re.search(r'\b([A-Z]{2,10}USDT)\b', line)
-                        rm = _re.search(r'\b(WIN|LOSS)\b', line)
-                        em = _re.search(r'entry[=:]\s*([\d.]+)', line, _re.I)
-                        xm = _re.search(r'exit[=:]\s*([\d.]+)', line, _re.I)
-                        pm = _re.search(r'pnl[=:]\s*([+-]?[\d.]+)', line, _re.I)
-                        if sm and rm:
-                            res = rm.group(1); pv = float(pm.group(1)) if pm else 0.0
-                            if res == "WIN": wins += 1
-                            else: losses += 1
-                            total_pnl += pv
-                            recent_trades.append({"symbol": sm.group(1), "result": res,
-                                "entry": float(em.group(1)) if em else 0.0,
-                                "exit":  float(xm.group(1)) if xm else 0.0,
-                                "pnl":   pv, "time": line[:19]})
-                    except Exception: continue
-            except Exception: pass
-
-        # ── Map positions ──────────────────────────────────────────────────────
-        mapped = []
-        for p in (positions if isinstance(positions, list) else []):
-            try:
-                mapped.append({
-                    "symbol":      p.get("symbol",""),
-                    "side":        "LONG" if float(p.get("positionAmt", p.get("qty",0))) > 0 else "SHORT",
-                    "qty":         abs(float(p.get("positionAmt", p.get("qty",0)))),
-                    "entry":       float(p.get("entryPrice",    p.get("entry",0))),
-                    "mark":        float(p.get("markPrice",     p.get("mark",0))),
-                    "pnl":         float(p.get("unrealizedPnl", p.get("pnl",0))),
-                    "leverage":    int(float(p.get("leverage",1))),
-                    "marginType":  p.get("marginType","ISOLATED"),
-                    "sl":          float(p.get("sl",0)),
-                    "tp":          float(p.get("tp",0)),
-                    "trailAct":    float(p.get("trailAct",0)),
-                    "guardActive": p.get("guardActive",False),
-                })
-            except Exception: continue
-
-        total = wins + losses
-        wr    = round(wins/total*100, 1) if total > 0 else 0.0
-        bal   = float(balance.get("availableBalance", balance.get("balance", balance.get("available",0)))) if isinstance(balance,dict) else 0.0
-
-        return {
-            "guard_running":   guard_running,
-            "connected":       bool(key and secret and not conn_error),
-            "current_ip":      current_ip,
-            "conn_error":      conn_error,
-            "balance":         bal,
-            "open_positions":  mapped,
-            "trade_history":   list(reversed(recent_trades))[:10],
-            "stats":           {"wins":wins,"losses":losses,"total_pnl":round(total_pnl,4),"win_rate":wr},
-            "engine_status":   "ok",
-            "pairs_monitored": len(PAIRS),
-            "bootstrapping":   not bootstrap_state["done"],
-        }
+        snap = await demo_snapshot()
+        # Add engine state for the frontend
+        snap["guard_running"]   = True   # demo checker is always running
+        snap["engine_status"]   = "ok"
+        snap["pairs_monitored"] = len(PAIRS)
+        snap["bootstrapping"]   = not bootstrap_state["done"]
+        snap["market_trend"]   = "bearish" if not _btc_trend_cache.get('bullish', True) else "bullish"
+        snap["active_mode"]    = "SHORT"   if not _btc_trend_cache.get('bullish', True) else "LONG"
+        snap["btc_trend_reason"] = _btc_trend_cache.get('reason', '')
+        return snap
     except Exception as e:
-        return {"error":str(e),"engine_status":"ok","guard_running":False,
-                "connected":False,"current_ip":"","conn_error":str(e),
-                "balance":0,"open_positions":[],"trade_history":[],
-                "stats":{"wins":0,"losses":0,"total_pnl":0.0,"win_rate":0},
-                "bootstrapping":not bootstrap_state["done"]}
+        return {"error": str(e), "demo_mode": True, "connected": False,
+                "balance": 0, "open_positions": [], "trade_history": [],
+                "stats": {"wins": 0, "losses": 0, "total_pnl": 0.0, "win_rate": 0},
+                "engine_status": "ok", "bootstrapping": not bootstrap_state["done"]}
 
 @app.get("/status")
 def get_status():
@@ -792,8 +632,10 @@ def get_status():
 async def screen_pairs_by_ema200(session: aiohttp.ClientSession) -> List[str]:
     """
     1. Fetch live Binance Futures universe (all active USDT perps).
-    2. EMA200-screen them: keep only pairs whose price is above EMA200
-       and whose EMA200 slope is not declining > 0.5% over 20 bars.
+    2. Screen for liquid, actively traded pairs with enough volatility.
+       - In BULL market: keep pairs above EMA200 (long bias)
+       - In BEAR market: keep pairs below EMA200 with declining slope (short bias)
+       - Always: remove dead/stable coins (ATR too low) and stablecoin pairs
     """
     global _futures_universe
 
@@ -803,7 +645,11 @@ async def screen_pairs_by_ema200(session: aiohttp.ClientSession) -> List[str]:
         log.warning("Futures universe empty — falling back to PROFITABLE_PAIRS")
         _futures_universe = PROFITABLE_PAIRS[:]
 
-    log.info(f"EMA200 screening {len(_futures_universe)} futures pairs…")
+    # Get current market regime to decide which direction to screen
+    is_bear = not _btc_trend_cache.get('bullish', True)
+    regime  = _btc_trend_cache.get('regime', 'UNKNOWN')
+
+    log.info(f"Pair screening {len(_futures_universe)} futures pairs… (regime={regime}, bear={is_bear})")
     qualified: List[str] = []
 
     for i in range(0, len(_futures_universe), 5):
@@ -816,38 +662,55 @@ async def screen_pairs_by_ema200(session: aiohttp.ClientSession) -> List[str]:
                 log.debug(f"  ✗ {pair} — insufficient data")
                 continue
 
-            closes = np.array([c['close'] for c in candles], dtype=np.float64)
-            ema200 = talib.EMA(closes, timeperiod=200)
+            closes  = np.array([c['close'] for c in candles], dtype=np.float64)
+            highs   = np.array([c['high']  for c in candles], dtype=np.float64)
+            lows    = np.array([c['low']   for c in candles], dtype=np.float64)
+            ema200  = talib.EMA(closes, timeperiod=200)
+            atr_arr = talib.ATR(highs, lows, closes, timeperiod=14)
 
             last_close = closes[-1]
             last_e200  = ema200[-1]
+            last_atr   = atr_arr[-1]
 
             if np.isnan(last_e200) or last_e200 <= 0:
                 log.debug(f"  ✗ {pair} — EMA200 NaN")
                 continue
 
-            # Hard reject: more than 2% below EMA200
-            if last_close < last_e200 * 0.98:
-                pct = (last_close - last_e200) / last_e200 * 100
-                log.info(f"  ✗ {pair:<14} below EMA200 ({pct:+.1f}%)")
+            # Dead/stable coin guard — ATR < 0.1% of price = no volatility
+            if not np.isnan(last_atr) and last_atr / last_close < 0.001:
+                log.debug(f"  ✗ {pair} — dead market (ATR={last_atr/last_close*100:.3f}%)")
                 continue
 
-            # Slope check: EMA200 must not be falling > 0.5% over 20 bars
-            e200_20ago = ema200[-21] if len(ema200) > 21 else ema200[0]
-            slope = 0.0
-            if not np.isnan(e200_20ago) and e200_20ago > 0:
-                slope = (last_e200 - e200_20ago) / e200_20ago * 100
-            if slope < -0.5:
-                log.info(f"  ✗ {pair:<14} EMA200 declining ({slope:.2f}%)")
-                continue
+            # EMA200 slope
+            e200_20ago = ema200[-21] if len(ema200) > 21 and not np.isnan(ema200[-21]) else last_e200
+            slope = (last_e200 - e200_20ago) / e200_20ago * 100 if e200_20ago > 0 else 0.0
 
-            pct_above = (last_close - last_e200) / last_e200 * 100
-            log.info(f"  ✓ {pair:<14} above EMA200 (+{pct_above:.1f}%, slope {slope:+.2f}%)")
+            pct_vs_e200 = (last_close - last_e200) / last_e200 * 100
+
+            if is_bear:
+                # BEAR market: want pairs that are BELOW EMA200 (bear candidates)
+                # Only exclude pairs still far above EMA200 (not yet in downtrend)
+                if last_close > last_e200 * 1.10:   # more than 10% above = not bear yet
+                    log.debug(f"  ✗ {pair:<14} too far above EMA200 ({pct_vs_e200:+.1f}%) in bear mode")
+                    continue
+                log.info(f"  ✓ {pair:<14} {pct_vs_e200:+.1f}% vs EMA200, slope={slope:+.2f}% [BEAR]")
+            else:
+                # BULL market: want pairs above EMA200 (long candidates)
+                # Hard reject: more than 3% below EMA200
+                if last_close < last_e200 * 0.97:
+                    log.info(f"  ✗ {pair:<14} below EMA200 ({pct_vs_e200:+.1f}%)")
+                    continue
+                # Slope check: EMA200 must not be collapsing (> -1% over 20 bars)
+                if slope < -1.0:
+                    log.info(f"  ✗ {pair:<14} EMA200 collapsing ({slope:.2f}%)")
+                    continue
+                log.info(f"  ✓ {pair:<14} {pct_vs_e200:+.1f}% vs EMA200, slope={slope:+.2f}% [BULL]")
+
             qualified.append(pair)
 
         await asyncio.sleep(0.2)
 
-    log.info(f"EMA200 screen: {len(qualified)}/{len(_futures_universe or PROFITABLE_PAIRS)} pairs qualified")
+    log.info(f"Pair screen: {len(qualified)}/{len(_futures_universe)} pairs qualified (regime={regime})")
     return qualified
 
 # ── Data Fetching ─────────────────────────────────────────────────────────────
@@ -1258,15 +1121,15 @@ async def run_analysis(pair: str, tf: str):
         # ── EMA Pullback strategy — bull market LONGs (1h/4h/6h ONLY) ──────────
         # Fires ONLY when market regime is TRENDING_BULL.
         # RANGING_BULL / WEAK_BULL / BEAR = no EMA PB LONGs (data: 18% WR in non-trending)
-        # Live data: 4h=66.7% WR ✅  6h=50% ✅  1h=16.7% ⚠️  15m/30m BLOCKED
+        # Live data: 4h=66.7% WR ✅  6h=50% ✅  1h=16.7% ❌ BLOCKED
         regime = _btc_trend_cache.get('regime', 'UNKNOWN')
         adx_4h = _btc_trend_cache.get('adx', 0.0)
 
         # Only fire EMA PB LONGs when market is confirmed TRENDING_BULL
-        # RANGING_BULL = ADX too low = pullbacks don't bounce, they keep drifting
-        ema_pb_allowed = is_bullish and regime == 'TRENDING_BULL' and tf in ('1h', '4h', '6h')
+        # 1h blocked: 16.7% WR live data — same as 15m/30m noise
+        ema_pb_allowed = is_bullish and regime == 'TRENDING_BULL' and tf in ('4h', '6h')
 
-        if not ema_pb_allowed and is_bullish and tf in ('1h', '4h', '6h'):
+        if not ema_pb_allowed and is_bullish and tf in ('4h', '6h'):
             log.debug(f"[EMA PB SKIP] {pair} {tf} — regime={regime} ADX={adx_4h:.1f} (need TRENDING_BULL)")
 
         if ema_pb_allowed:
@@ -1327,8 +1190,8 @@ async def run_analysis(pair: str, tf: str):
         # ── Candle Reversal — bullish patterns in oversold zone ───────────────
         # RSI 28-38 + PKT 19-23 + Bear/Mixed EMA + Hammer/Engulfing etc.
         # Backtest: 63.6% WR | +101R | 5 signals/day in PKT window
-        # Only fires on 1h/4h/6h (same as EMA Pullback — small TFs too noisy)
-        if tf in ('1h', '4h', '6h'):
+        # Candle Reversal — 4h/6h only (1h blocked: 25% WR live data, same noise as small TFs)
+        if tf in ('4h', '6h'):
             try:
                 cr_sigs = compute_candle_reversal(candles, pair, tf, btc_mode=mode)
                 for cr in cr_sigs:
@@ -1374,7 +1237,13 @@ async def run_analysis(pair: str, tf: str):
         # Only fires when BTC is bearish AND EMA20 is declining (trending, not ranging)
         if not is_bullish and tf in ('4h', '6h'):
             try:
-                bear_sigs = compute_ema_pullback_bear_signals(candles, pair, tf, btc_bearish=True)
+                # ── Hour-of-day filter: block 13:00 and 20:00 PKT (live data: 11% WR, 0% WR) ──
+                _pkt_hour = (__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(hours=5)).hour
+                if _pkt_hour in (13, 20):
+                    log.debug(f"[BEAR PB] Hour block: {_pkt_hour}:00 PKT is a losing slot — skipping")
+                    bear_sigs = []
+                else:
+                    bear_sigs = compute_ema_pullback_bear_signals(candles, pair, tf, btc_bearish=True)
                 for bs in bear_sigs:
                     if bs.get('confidence', 0) < MIN_CONFIDENCE: continue
                     # Dedup: 6h window
@@ -1408,6 +1277,42 @@ async def run_analysis(pair: str, tf: str):
                     )
             except Exception as bpe:
                 log.debug(f"Bear pullback error {pair} {tf}: {bpe}")
+
+        # ── 30m EMA Pullback — both SHORT (bear) and LONG (bull) ─────────────
+        # Backtest: 69.6% WR | +8.49R | PF=2.13 (25 pairs, 2 months)
+        # RSI sweet spot: 47-54 (100% WR in backtest)
+        # Only fires on 30m candles
+        if tf == '30m':
+            try:
+                sigs_30m = compute_30m_signals(candles, pair, tf, btc_bearish=not is_bullish)
+                for s30 in sigs_30m:
+                    if s30.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    # Dedup: once per 6-candle window (3 hours on 30m)
+                    six_bkt  = s30['candleTime'] // (6 * 1800)
+                    s30_key  = f"30m_{pair}_{s30['type']}_{six_bkt}"
+                    if s30_key in last_signal: continue
+                    last_signal[s30_key] = s30['candleTime']
+                    # Stale guard: max 4 candle periods old (2 hours)
+                    if time.time() - s30['candleTime'] > 4 * 1800: continue
+                    # ML score
+                    ml_thresh_30 = ML_THRESH.get('30m', 0.57)
+                    _, ml_score_30, _ = is_signal_approved(s30)
+                    s30['ml_score'] = round(ml_score_30, 3)
+                    s30['indicators']['ml_score'] = round(ml_score_30, 3)
+                    if ml_score_30 < ml_thresh_30:
+                        log.debug(f"[ML BLOCK] 30m {s30['type']} {pair} score={ml_score_30:.3f}")
+                        continue
+                    save_signal(s30)
+                    _notify_bot(s30)
+                    _alert_signal(s30, pair, tf)
+                    log.info(
+                        f"[30M] {s30['type']} {pair} | "
+                        f"Setup:{s30.get('setup_type')} | Conf:{s30['confidence']}% {s30['tier']} | "
+                        f"Entry:${s30['entry']:,.5g} | R:R 1:{s30['riskReward']} | "
+                        f"RSI:{s30['indicators'].get('rsi',0):.1f}"
+                    )
+            except Exception as e30:
+                log.debug(f"30m strategy error {pair}: {e30}")
 
     except Exception as e:
         log.error(f"Analysis error {pair} {tf}: {e}")
@@ -1653,7 +1558,8 @@ async def periodic_pair_screening():
                 else:
                     new_universe = _futures_universe or PROFITABLE_PAIRS[:]
 
-                # Step 2: EMA200 screen in batches of 10
+                # Step 2: EMA200 screen in batches of 10 (regime-aware)
+                is_bear_scan = not _btc_trend_cache.get('bullish', True)
                 new_qualified: List[str] = []
                 for bi in range(0, len(new_universe), 10):
                     batch = new_universe[bi:bi+10]
@@ -1666,8 +1572,15 @@ async def periodic_pair_screening():
                             if not np.isnan(e200[-1]) and e200[-1] > 0:
                                 e20   = e200[-21] if len(e200) > 21 else e200[0]
                                 slope = (e200[-1] - e20) / e20 * 100 if not np.isnan(e20) and e20 > 0 else 0
-                                if closes[-1] >= e200[-1] * 0.98 and slope >= -0.5:
-                                    new_qualified.append(pair)
+                                if is_bear_scan:
+                                    # BEAR: keep pairs below or near EMA200 (short candidates)
+                                    # Only exclude pairs far above EMA200 (not yet in downtrend)
+                                    if closes[-1] <= e200[-1] * 1.10:
+                                        new_qualified.append(pair)
+                                else:
+                                    # BULL: keep pairs above EMA200 with non-collapsing slope
+                                    if closes[-1] >= e200[-1] * 0.98 and slope >= -0.5:
+                                        new_qualified.append(pair)
                     await asyncio.sleep(0.05)
 
                 # Step 3: update PAIRS
@@ -1703,8 +1616,8 @@ async def periodic_pair_screening():
 def realtime_ema200_check(pair: str, tf: str):
     """
     Called after every new candle lands for an active pair.
-    If price crosses below EMA200 (more than 2% under), remove it immediately.
-    If a CANDIDATE pair crosses above EMA200, add it immediately.
+    Regime-aware: in bull market, adds pairs rising above EMA200, removes pairs falling below.
+    In bear market, adds pairs falling below EMA200, removes pairs rising far above.
     Uses existing candle_store data — no extra HTTP call needed.
     """
     global PAIRS
@@ -1725,28 +1638,46 @@ def realtime_ema200_check(pair: str, tf: str):
         return
 
     pct = (last_close - last_e200) / last_e200 * 100
+    is_bear_rt = not _btc_trend_cache.get('bullish', True)
 
-    # ── Remove: price dropped more than 2.5% below EMA200 ──────────────────
-    if pair in PAIRS and last_close < last_e200 * 0.975:
-        PAIRS = [p for p in PAIRS if p != pair]
-        log.warning(
-            f"[Screener] ⚠️  REAL-TIME REMOVE: {pair} crossed below EMA200 "
-            f"({pct:+.1f}%) — stopped monitoring immediately"
-        )
-        return
+    if is_bear_rt:
+        # ── BEAR: remove pairs that rose far above EMA200 (no longer bear candidate) ──
+        if pair in PAIRS and last_close > last_e200 * 1.10:
+            PAIRS = [p for p in PAIRS if p != pair]
+            log.warning(
+                f"[Screener] ⚠️  REAL-TIME REMOVE: {pair} rose too far above EMA200 "
+                f"({pct:+.1f}%) in bear mode — stopped monitoring"
+            )
+            return
 
-    # ── Add: candidate pair crossed above EMA200 ────────────────────────────
-    if pair not in PAIRS and pair in _futures_universe and last_close > last_e200 * 1.005:
-        # Also check slope — EMA200 should not be declining
-        e200_20ago = ema200[-21] if len(ema200) > 21 else ema200[0]
-        if not np.isnan(e200_20ago) and e200_20ago > 0:
-            slope = (last_e200 - e200_20ago) / e200_20ago * 100
-            if slope >= -0.5:   # not declining
-                PAIRS.append(pair)
-                log.info(
-                    f"[Screener] ✅ REAL-TIME ADD: {pair} rose above EMA200 "
-                    f"({pct:+.1f}%, slope {slope:+.2f}%) — now monitoring"
-                )
+        # ── BEAR: add candidate pairs that are below EMA200 ─────────────────────
+        if pair not in PAIRS and pair in _futures_universe and last_close < last_e200 * 0.98:
+            PAIRS.append(pair)
+            log.info(
+                f"[Screener] ✅ REAL-TIME ADD: {pair} below EMA200 "
+                f"({pct:+.1f}%) in bear mode — now monitoring"
+            )
+    else:
+        # ── BULL: remove pairs that dropped more than 2.5% below EMA200 ────────
+        if pair in PAIRS and last_close < last_e200 * 0.975:
+            PAIRS = [p for p in PAIRS if p != pair]
+            log.warning(
+                f"[Screener] ⚠️  REAL-TIME REMOVE: {pair} crossed below EMA200 "
+                f"({pct:+.1f}%) — stopped monitoring immediately"
+            )
+            return
+
+        # ── BULL: add candidate pair crossed above EMA200 ──────────────────────
+        if pair not in PAIRS and pair in _futures_universe and last_close > last_e200 * 1.005:
+            e200_20ago = ema200[-21] if len(ema200) > 21 else ema200[0]
+            if not np.isnan(e200_20ago) and e200_20ago > 0:
+                slope = (last_e200 - e200_20ago) / e200_20ago * 100
+                if slope >= -0.5:   # not declining
+                    PAIRS.append(pair)
+                    log.info(
+                        f"[Screener] ✅ REAL-TIME ADD: {pair} rose above EMA200 "
+                        f"({pct:+.1f}%, slope {slope:+.2f}%) — now monitoring"
+                    )
 
 # ── Startup ───────────────────────────────────────────────────────────────────
 
@@ -1767,9 +1698,19 @@ async def _background_startup():
     """EMA200 screen + bootstrap + websocket — all in background after server is live."""
     global PAIRS
 
+    # ── Determine BTC trend BEFORE screening so regime-aware filtering works ──
+    # Without this, _btc_trend_cache defaults to bullish=True, causing the initial
+    # screen to use bull-mode filters (above EMA200) even in a bear market.
+    try:
+        await update_btc_trend()
+        log.info(f"Pre-screen BTC trend: {_btc_trend_cache.get('regime','?')} "
+                 f"bullish={_btc_trend_cache.get('bullish','?')}")
+    except Exception as e:
+        log.warning(f"Pre-screen BTC trend update failed: {e}")
+
     try:
         async with aiohttp.ClientSession() as session:
-            PAIRS = await asyncio.wait_for(screen_pairs_by_ema200(session), timeout=60)
+            PAIRS = await asyncio.wait_for(screen_pairs_by_ema200(session), timeout=120)
     except (asyncio.TimeoutError, Exception) as e:
         log.warning(f"EMA200 screen failed/timed out ({e}) — using futures universe as fallback")
         PAIRS = _futures_universe[:] or PROFITABLE_PAIRS[:]
@@ -1786,18 +1727,29 @@ async def _background_startup():
     bootstrap_state["done"]    = True
     bootstrap_state["streams"] = len(candle_store)
 
+    # ── Demo trading: init account + start position checker ──────────────────
+    init_demo()
+    asyncio.create_task(demo_position_checker())
+
+    # ── Telegram bot ──────────────────────────────────────────────────────────
+    try:
+        from telegram_bot import init_telegram_bot
+        init_telegram_bot(asyncio.get_event_loop())
+    except Exception as e:
+        log.warning(f"Telegram bot not started: {e}")
+
     asyncio.create_task(binance_websocket())
     asyncio.create_task(check_outcomes())
     asyncio.create_task(periodic_pair_screening())
 
     log.info(f"Engine v3 started on http://localhost:8732 | "
              f"Pairs:{len(PAIRS)} | TFs:{TIMEFRAMES} | "
-             f"MinConf:{MIN_CONFIDENCE}% | 15-min scanner active")
+             f"MinConf:{MIN_CONFIDENCE}% | DEMO TRADING ($200, $10×5x)")
 
 if __name__ == "__main__":
     uvicorn.run(
         "main:app",
-        host="127.0.0.1",
+        host="0.0.0.0",
         port=8732,
         log_level="debug" if DEBUG else "info",
         reload=False,

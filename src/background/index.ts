@@ -863,11 +863,11 @@ browser.runtime.onMessage.addListener(
             // Step 2: Wait for content script to be ready
             // We ping it with retries — content script responds to 'TV_PING'
             const waitForContentScript = async (id: number, maxWait = 30000): Promise<boolean> => {
-              const start = Date.now();
               const interval = 800;
-              // If new tab, give it more time to load the page
-              await new Promise(r => setTimeout(r, isNewTab ? 5000 : 500));
+              // Give new tabs more time to load the page fully
+              await new Promise(r => setTimeout(r, isNewTab ? 5000 : 800));
 
+              const start = Date.now();
               while (Date.now() - start < maxWait) {
                 try {
                   const pong = await browser.tabs.sendMessage(id, { type: 'TV_PING' }) as any;
@@ -876,23 +876,53 @@ browser.runtime.onMessage.addListener(
                     return true;
                   }
                 } catch {
-                  // Content script not yet injected — keep waiting
+                  // Content script not yet injected or page still loading
                 }
                 await new Promise(r => setTimeout(r, interval));
               }
               return false;
             };
 
-            const ready = await waitForContentScript(tabId);
+            let ready = await waitForContentScript(tabId);
+
+            // If content script didn't respond, the TV tab was probably open
+            // before the extension was loaded — programmatically inject content.js
             if (!ready) {
-              console.warn('[BG] Content script did not respond — sending anyway');
+              console.log('[BG] Content script silent — attempting programmatic injection');
+              try {
+                await browser.tabs.executeScript(tabId, {
+                  file: 'content.js',
+                  runAt: 'document_idle',
+                });
+                console.log('[BG] Injected content.js into existing TV tab');
+                // Give it a moment to initialise
+                await new Promise(r => setTimeout(r, 1500));
+                // Ping again
+                try {
+                  const pong2 = await browser.tabs.sendMessage(tabId, { type: 'TV_PING' }) as any;
+                  ready = !!(pong2?.ready);
+                  if (ready) console.log('[BG] Content script ready after injection');
+                } catch { /* still not ready — send anyway */ }
+              } catch (injectErr) {
+                console.warn('[BG] Programmatic injection failed:', injectErr);
+              }
+            }
+
+            if (!ready) {
+              console.warn('[BG] Content script not responding — sending anyway (may fail)');
             }
 
             // Step 3: Send the draw signal
+            // drawMode 'lines' = three horizontal lines (Entry/SL/TP)
+            // drawMode 'position' (default) = long/short zone tool
+            const drawMode = (m as any).drawMode ?? 'position';
+            const msgType  = drawMode === 'lines' ? 'TV_DRAW_LINES' : 'TV_DRAW_POSITION';
+            console.log(`[BG] Sending ${msgType} to tab ${tabId}`);
+
             const result = await browser.tabs.sendMessage(tabId, {
-              type: 'TV_DRAW_POSITION',
+              type: msgType,
               signal: sig,
-            } as import('../shared/types').TVDrawRequest) as any;
+            }) as any;
 
             reply(result ?? { success: true });
           } catch (err) {

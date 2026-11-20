@@ -5,8 +5,6 @@ import { DEFAULT_SETTINGS } from '../shared/types';
 import SignalList from './components/SignalList';
 import ChartView from './components/ChartView';
 import SettingsPanel from './components/SettingsPanel';
-import TradingPanel from './components/TradingPanel';
-
 type View = 'signals' | 'chart' | 'settings';
 type EngineStatus = 'online' | 'bootstrapping' | 'offline';
 
@@ -231,7 +229,7 @@ const App: React.FC = () => {
           <div>
             <div className="header__title">Crypto Signal Pro</div>
             <div className="header__subtitle">
-              {settings.activePairs.length} pairs · {settings.activeTimeframes.length} timeframes
+              300+ pairs · 30m · 4h · 6h
             </div>
           </div>
         </div>
@@ -380,23 +378,27 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Trading Panel — account status, guard, positions, trade history */}
-      {view === 'signals' && <TradingPanel />}
+      {/* Scrollable content area */}
+      <div className="app__scroll">
 
-      {/* Views */}
-      {view === 'signals' && (
-        <SignalList signals={signals} onSelectSignal={handleSelectSignal} onApplyToTV={handleApplyToTV} engineStatus={engineStatus} />
-      )}
-      {view === 'chart' && selectedSignal && (
-        <ChartView signal={selectedSignal} onBack={handleBackFromChart} />
-      )}
-      {view === 'settings' && (
-        <SettingsPanel
-          settings={settings}
-          onSave={handleSaveSettings}
-          onCancel={() => setView('signals')}
-        />
-      )}
+        {/* Trading Panel moved to full-page trader.html — click 💹 in header */}
+
+        {/* Views */}
+        {view === 'signals' && (
+          <SignalList signals={signals} onSelectSignal={handleSelectSignal} onApplyToTV={handleApplyToTV} engineStatus={engineStatus} />
+        )}
+        {view === 'chart' && selectedSignal && (
+          <ChartView signal={selectedSignal} onBack={handleBackFromChart} />
+        )}
+        {view === 'settings' && (
+          <SettingsPanel
+            settings={settings}
+            onSave={handleSaveSettings}
+            onCancel={() => setView('signals')}
+          />
+        )}
+
+      </div>
     </div>
   );
 };

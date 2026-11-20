@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://crypto-trading-signals-eta.vercel.app/sitemap.xml

@@ -24,8 +24,8 @@ const SignalList: React.FC<Props> = ({ signals, onSelectSignal, onApplyToTV, eng
       engineStatus === 'offline'
         ? 'Backend engine is not running.\nRun: sudo systemctl start crypto-signal-engine'
         : engineStatus === 'bootstrapping'
-        ? 'Loading pairs × 5 timeframes from Binance.\nThis takes ~3 minutes after startup.'
-        : 'Monitoring live markets across multiple timeframes.\nYou\'ll be notified when a high-confidence signal appears.';
+        ? 'Loading 300+ pairs × 4 timeframes from Binance.\nThis takes ~3 minutes after startup.'
+        : 'Monitoring live markets. Signals fire on 30m · 4h · 6h when all gates pass.\nYou\'ll be notified when a high-confidence signal appears.';
 
     return (
       <div className="signal-list signal-list--empty">
@@ -50,10 +50,11 @@ const SignalList: React.FC<Props> = ({ signals, onSelectSignal, onApplyToTV, eng
               Active Strategies
             </div>
             {[
-              { icon: '🔁', name: 'RSI Reversal',    desc: 'RSI ≤ 28 extreme oversold' },
-              { icon: '📈', name: 'EMA Pullback',     desc: '1h/4h/6h bull trend dips' },
-              { icon: '🕯️', name: 'Candle Reversal', desc: '4h/6h pattern + oversold' },
-              { icon: '📐', name: 'Pattern Engine',   desc: 'Flags, triangles, H&S' },
+              { icon: '🔁', name: 'RSI Confluence',  desc: 'Extreme RSI zones on 4h/6h' },
+              { icon: '🐻', name: 'Bear EMA Pullback', desc: '30m/4h/6h SHORT — EMA21/50 reject' },
+              { icon: '🐂', name: 'Bull EMA Pullback', desc: '30m/4h/6h LONG — EMA21/50 bounce' },
+              { icon: '🕯️', name: 'Candle Reversal', desc: '4h/6h pattern + ML filter' },
+              { icon: '📐', name: 'Pattern Engine',   desc: 'Flags, triangles, H&S on 4h/6h' },
             ].map(s => (
               <div key={s.name} style={{
                 display: 'flex', alignItems: 'center', gap: 8,

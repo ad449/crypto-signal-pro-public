@@ -1,60 +1,50 @@
-node_modules/
+# ── Build artifacts ───────────────────────────────────────────────────────────
 dist/
-*.log
-.DS_Store
-coverage/
-.env
 *.xpi
 *.zip
 
-# Python
+# ── Node ──────────────────────────────────────────────────────────────────────
+node_modules/
+npm-debug.log*
+
+# ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
-*.pyc
+*.py[cod]
 *.pyo
 *.pyd
+.Python
+venv/
+env/
+.env
 
-# Database (live signal data — don't commit)
+# ── Runtime data (never commit) ───────────────────────────────────────────────
 python-engine/signals.db
-python-engine/*.db
-python-engine/*.log
-python-engine/guard_trades.log
-python-engine/bot_trades.log
-python-engine/engine.log
-
-# Python cache
-python-engine/__pycache__/
-
-# ML model binary (trained locally, too large for git)
+python-engine/demo_account.json
 python-engine/ml_model.pkl
-python-engine/ml_ema_pullback.pkl
+python-engine/*.log
+python-engine/guard.log
+python-engine/guard_trades.log
 
-# Release binaries
-update-server/releases/
-
-# Secrets / credentials
+# ── Secrets ───────────────────────────────────────────────────────────────────
+apikey.txt
+ngrok
 *.key
 *.pem
-secrets.*
-apikey.txt
+.env*
 
-# Large files / installers
+# ── Vercel ────────────────────────────────────────────────────────────────────
+vercel-site/.vercel/
+vercel-site/dist/
+
+# ── OS / editor ───────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ── Large binaries ────────────────────────────────────────────────────────────
 *.deb
-*.rpm
-*.exe
-
-# Backtest scripts (dev-only, not needed in prod)
-python-engine/backtest_*.py
-python-engine/scan_now.py
-
-# Experimental / rejected strategies
-python-engine/strategy_ema_cross.py
-python-engine/strategy_hybrid_gate.py
-python-engine/strategy_liquidity_sweep.py
-python-engine/strategy_rsi_momentum_6h.py
-python-engine/strategy_15m_trio.py
-
-# Backtest results JSON
-python-engine/backtest_*.json
-
-# Node
-node_modules
+google-chrome-stable_current_amd64.deb
+update-server/releases/

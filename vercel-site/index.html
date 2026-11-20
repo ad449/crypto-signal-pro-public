@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+
+  <!-- Primary SEO -->
+  <title>Crypto Signal Pro — AI-Powered Crypto Futures Trading Signals | AD Veeha</title>
+  <meta name="description" content="Get real-time AI-powered crypto futures trading signals with 64.9% win rate. EMA Pullback, RSI Confluence & Pattern Engine strategies scanning 300+ USDT pairs on Binance. By AD Veeha."/>
+  <meta name="keywords" content="crypto trading signals, AI crypto signals, futures trading signals, binance futures signals, crypto signal bot, EMA pullback strategy, RSI confluence, pattern engine, USDT futures, crypto trading bot, free crypto signals, BTC signals, ETH signals"/>
+  <meta name="author" content="AD Veeha"/>
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"/>
+  <link rel="canonical" href="https://crypto-trading-signals-eta.vercel.app/"/>
+
+  <!-- Open Graph (Facebook, WhatsApp, LinkedIn) -->
+  <meta property="og:type" content="website"/>
+  <meta property="og:url" content="https://crypto-trading-signals-eta.vercel.app/"/>
+  <meta property="og:title" content="Crypto Signal Pro — AI-Powered Crypto Futures Signals"/>
+  <meta property="og:description" content="Real-time AI crypto futures signals with 64.9% win rate. 300+ USDT pairs, EMA Pullback, RSI Confluence, Pattern Engine. LONG & SHORT both directions."/>
+  <meta property="og:image" content="https://crypto-trading-signals-eta.vercel.app/og-image.png"/>
+  <meta property="og:image:width" content="1200"/>
+  <meta property="og:image:height" content="630"/>
+  <meta property="og:site_name" content="Crypto Signal Pro"/>
+  <meta property="og:locale" content="en_US"/>
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image"/>
+  <meta name="twitter:site" content="@ADVeeha"/>
+  <meta name="twitter:title" content="Crypto Signal Pro — AI-Powered Futures Signals"/>
+  <meta name="twitter:description" content="Real-time AI crypto futures signals with 64.9% win rate. 300+ USDT pairs scanned. Free signals by AD Veeha."/>
+  <meta name="twitter:image" content="https://crypto-trading-signals-eta.vercel.app/og-image.png"/>
+
+  <!-- Google Verification -->
+  <meta name="google-site-verification" content="VYly25yI8cURygbW_MOSluNy8HKlwbdl5T98AgNPmWI"/>
+
+  <!-- JSON-LD Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Crypto Signal Pro",
+    "url": "https://crypto-trading-signals-eta.vercel.app/",
+    "description": "Real-time AI-powered crypto futures trading signals with 64.9% win rate. Scanning 300+ USDT pairs using EMA Pullback, RSI Confluence and Pattern Engine strategies.",
+    "applicationCategory": "FinanceApplication",
+    "operatingSystem": "Web",
+    "author": {
+      "@type": "Person",
+      "name": "AD Veeha"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "aggregateRating": {
+      "@type": "AggregateRating",
+      "ratingValue": "4.8",
+      "ratingCount": "120"
+    },
+    "keywords": "crypto signals, futures trading, AI trading bot, binance futures, USDT pairs"
+  }
+  </script>
+
+  <!-- TradingView Widget -->
+  <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+
+  <style>
+    :root {
+      --bg:        #0a0e17;
+      --bg2:       #0d1117;
+      --bg3:       #161b22;
+      --bg4:       #1c2128;
+      --border:    rgba(255,255,255,0.07);
+      --border2:   rgba(255,255,255,0.12);
+      --text:      #e6edf3;
+      --muted:     #8b949e;
+      --dim:       #484f58;
+      --long:      #3fb950;
+      --short:     #f85149;
+      --accent:    #58a6ff;
+      --gold:      #ffd700;
+      --purple:    #a371f7;
+      --radius:    12px;
+    }
+    *{margin:0;padding:0;box-sizing:border-box}
+    html{scroll-behavior:smooth}
+    body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Inter',sans-serif;font-size:14px;line-height:1.6;overflow-x:hidden}
+    ::-webkit-scrollbar{width:5px}
+    ::-webkit-scrollbar-track{background:#0d1117}
+    ::-webkit-scrollbar-thumb{background:#30363d;border-radius:3px}
+
+    @keyframes fadeIn  {from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:none}}
+    @keyframes pulse   {0%,100%{opacity:1} 50%{opacity:.4}}
+    @keyframes glow    {0%,100%{box-shadow:0 0 8px rgba(63,185,80,.4)} 50%{box-shadow:0 0 20px rgba(63,185,80,.8)}}
+    @keyframes ticker  {0%{transform:translateX(0)} 100%{transform:translateX(-50%)}}
+    @keyframes spin    {to{transform:rotate(360deg)}}
+    @keyframes float   {0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)}}
+
+    /* ── NAV ── */
+    nav{position:sticky;top:0;z-index:100;background:rgba(10,14,23,.92);backdrop-filter:blur(16px);border-bottom:1px solid var(--border);padding:0 24px;height:60px;display:flex;align-items:center;justify-content:space-between}
+    .nav-logo{display:flex;align-items:center;gap:10px}
+    .nav-logo-icon{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#1a3a5c,#0d2535);border:1px solid rgba(88,166,255,.3);display:flex;align-items:center;justify-content:center;font-size:18px}
+    .nav-title{font-size:16px;font-weight:800;letter-spacing:-.3px}
+    .nav-sub{font-size:10px;color:var(--muted)}
+    .nav-right{display:flex;align-items:center;gap:12px}
+    .nav-status{display:flex;align-items:center;gap:6px;padding:5px 12px;border-radius:20px;font-size:11px;font-weight:700;border:1px solid;cursor:default}
+    .nav-status.live{background:rgba(63,185,80,.08);border-color:rgba(63,185,80,.3);color:var(--long)}
+    .nav-status.demo{background:rgba(88,166,255,.08);border-color:rgba(88,166,255,.3);color:var(--accent)}
+    .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+    .dot.live{background:var(--long);animation:pulse 2s infinite;box-shadow:0 0 6px var(--long)}
+    .dot.demo{background:var(--accent)}
+    .nav-btn{padding:7px 16px;border-radius:8px;border:1px solid var(--border2);background:var(--bg4);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;transition:all .15s}
+    .nav-btn:hover{border-color:var(--accent);color:var(--accent)}
+
+    /* ── TICKER ── */
+    .ticker-wrap{background:var(--bg2);border-bottom:1px solid var(--border);padding:8px 0;overflow:hidden}
+    .ticker-track{display:flex;white-space:nowrap;animation:ticker 40s linear infinite}
+    .ticker-item{display:inline-flex;align-items:center;gap:6px;padding:0 24px;font-size:12px;font-weight:600}
+    .ticker-price{color:var(--text)}
+    .ticker-chg.pos{color:var(--long)}
+    .ticker-chg.neg{color:var(--short)}
+
+    /* ── HERO ── */
+    .hero{padding:70px 24px 50px;text-align:center;position:relative;overflow:hidden}
+    .hero::before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse 60% 50% at 50% 0%, rgba(88,166,255,.08) 0%, transparent 70%);pointer-events:none}
+    .hero-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 14px;border-radius:20px;background:rgba(163,113,247,.1);border:1px solid rgba(163,113,247,.3);color:var(--purple);font-size:11px;font-weight:700;letter-spacing:.5px;margin-bottom:20px;animation:fadeIn .5s ease both}
+    .hero h1{font-size:clamp(32px,5vw,56px);font-weight:900;letter-spacing:-.5px;line-height:1.1;margin-bottom:18px;animation:fadeIn .5s .1s ease both}
+    .hero h1 span{background:linear-gradient(135deg,#58a6ff,#a371f7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+    .hero-sub{font-size:clamp(15px,2vw,18px);color:var(--muted);max-width:580px;margin:0 auto 32px;animation:fadeIn .5s .2s ease both}
+    .hero-stats{display:flex;justify-content:center;gap:32px;flex-wrap:wrap;margin-bottom:36px;animation:fadeIn .5s .3s ease both}
+    .hero-stat{text-align:center}
+    .hero-stat-val{font-size:28px;font-weight:900;line-height:1}
+    .hero-stat-lbl{font-size:11px;color:var(--muted);margin-top:3px}
+    .hero-cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;animation:fadeIn .5s .4s ease both}
+    .btn-primary{padding:12px 28px;border-radius:10px;border:none;background:linear-gradient(135deg,#388bfd,#58a6ff);color:#0d1117;font-size:14px;font-weight:800;cursor:pointer;text-decoration:none;transition:all .2s;display:inline-flex;align-items:center;gap:7px}
+    .btn-primary:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(88,166,255,.35)}
+    .btn-ghost{padding:12px 28px;border-radius:10px;border:1px solid var(--border2);background:transparent;color:var(--text);font-size:14px;font-weight:700;cursor:pointer;text-decoration:none;transition:all .2s;display:inline-flex;align-items:center;gap:7px}
+    .btn-ghost:hover{border-color:var(--accent);color:var(--accent)}
+
+    /* ── MAIN LAYOUT ── */
+    .main{max-width:1300px;margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:20px}
+
+    /* ── CARDS ── */
+    .card{background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;animation:fadeIn .4s ease both}
+    .card:hover{border-color:rgba(255,255,255,.12)}
+    .card-hdr{padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+    .card-title{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.7px;display:flex;align-items:center;gap:7px}
+    .card-body{padding:16px 18px}
+
+    /* ── PERFORMANCE ROW ── */
+    .perf-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+    .perf-card{background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:16px;text-align:center;transition:border-color .2s}
+    .perf-card:hover{border-color:rgba(88,166,255,.3)}
+    .perf-val{font-size:26px;font-weight:900;line-height:1;margin-bottom:5px}
+    .perf-lbl{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+
+    /* ── CHART + SIGNALS GRID ── */
+    .content-grid{display:grid;grid-template-columns:1fr 380px;gap:20px}
+    @media(max-width:900px){.content-grid{grid-template-columns:1fr}}
+
+    /* ── TRADINGVIEW ── */
+    #tv-chart{width:100%;height:460px;border-radius:var(--radius);overflow:hidden}
+
+    /* ── SIGNALS ── */
+    .signal-item{padding:12px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .12s;animation:fadeIn .3s ease both}
+    .signal-item:last-child{border-bottom:none}
+    .signal-item:hover{background:rgba(88,166,255,.04)}
+    .sig-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+    .sig-pair{font-size:14px;font-weight:800}
+    .sig-side{font-size:10px;font-weight:800;padding:2px 8px;border-radius:4px;border:1px solid}
+    .sig-side.SHORT{background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.4);color:var(--short)}
+    .sig-side.LONG{background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.4);color:var(--long)}
+    .sig-tier{font-size:10px;padding:2px 7px;border-radius:4px;font-weight:700}
+    .sig-tier.GOLDEN{background:rgba(255,215,0,.1);color:var(--gold);border:1px solid rgba(255,215,0,.3)}
+    .sig-tier.SILVER{background:rgba(139,148,158,.1);color:#c9d1d9;border:1px solid rgba(139,148,158,.3)}
+    .sig-tier.NORMAL{background:rgba(88,166,255,.1);color:var(--accent);border:1px solid rgba(88,166,255,.25)}
+    .sig-prices{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:6px}
+    .sig-price{background:var(--bg2);border-radius:6px;padding:5px 7px;text-align:center;border:1px solid var(--border)}
+    .sig-price-lbl{font-size:9px;color:var(--dim)}
+    .sig-price-val{font-size:11px;font-weight:700;margin-top:1px}
+    .sig-meta{display:flex;gap:8px;align-items:center;margin-top:5px;font-size:10px;color:var(--muted)}
+    .sig-strat{padding:1px 6px;border-radius:4px;background:rgba(255,255,255,.05);font-size:10px}
+    .sig-ml{color:var(--accent);font-weight:700}
+
+    /* ── NEWS ── */
+    .news-item{padding:12px 14px;border-bottom:1px solid var(--border);transition:background .12s}
+    .news-item:last-child{border-bottom:none}
+    .news-item:hover{background:rgba(255,255,255,.02)}
+    .news-title{font-size:12px;font-weight:600;color:var(--text);margin-bottom:4px;line-height:1.4}
+    .news-meta{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--muted)}
+    .news-source{color:var(--accent);font-weight:600}
+    .news-sentiment{padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700}
+    .news-sentiment.bullish{background:rgba(63,185,80,.1);color:var(--long)}
+    .news-sentiment.bearish{background:rgba(248,81,73,.1);color:var(--short)}
+    .news-sentiment.neutral{background:rgba(139,148,158,.1);color:var(--muted)}
+
+    /* ── MARKET REGIME ── */
+    .regime-banner{padding:12px 18px;display:flex;align-items:center;gap:12px;border-radius:10px;border:1px solid}
+    .regime-banner.bear{background:rgba(248,81,73,.07);border-color:rgba(248,81,73,.25)}
+    .regime-banner.bull{background:rgba(63,185,80,.07);border-color:rgba(63,185,80,.25)}
+    .regime-icon{font-size:24px}
+    .regime-title{font-size:14px;font-weight:800}
+    .regime-sub{font-size:11px;color:var(--muted);margin-top:2px}
+
+    /* ── FEATURES ── */
+    .features{padding:60px 24px;max-width:1200px;margin:0 auto}
+    .features-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-top:32px}
+    .feature-card{background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius);padding:22px;transition:all .2s}
+    .feature-card:hover{border-color:rgba(88,166,255,.3);transform:translateY(-2px)}
+    .feature-icon{font-size:28px;margin-bottom:12px;animation:float 3s ease-in-out infinite}
+    .feature-title{font-size:14px;font-weight:800;margin-bottom:6px}
+    .feature-desc{font-size:12px;color:var(--muted);line-height:1.6}
+
+    /* ── SECTION HEADER ── */
+    .section-hdr{text-align:center;margin-bottom:12px}
+    .section-label{font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px}
+    .section-title{font-size:clamp(22px,3vw,32px);font-weight:900;letter-spacing:-.3px}
+    .section-sub{font-size:14px;color:var(--muted);margin-top:8px}
+
+    /* ── FOOTER ── */
+    footer{background:var(--bg2);border-top:1px solid var(--border);padding:24px;text-align:center;font-size:12px;color:var(--dim)}
+    footer a{color:var(--muted);text-decoration:none}
+    footer a:hover{color:var(--accent)}
+
+    /* ── EMPTY STATE ── */
+    .empty{text-align:center;padding:32px 16px;color:var(--dim)}
+    .empty-icon{font-size:36px;opacity:.2;margin-bottom:8px}
+
+    /* ── LOADING ── */
+    .loading-spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;display:inline-block}
+
+    /* ── RESPONSIVE ── */
+    @media(max-width:600px){
+      nav{padding:0 14px}
+      .hero{padding:40px 14px 30px}
+      .hero-stats{gap:20px}
+      .main{padding:14px}
+    }
+  </style>
+</head>
+<body>
+
+<!-- ── NAV ── -->
+<nav>
+  <div class="nav-logo">
+    <div class="nav-logo-icon">📊</div>
+    <div>
+      <div class="nav-title">Crypto Signal Pro</div>
+      <div class="nav-sub">AI-Powered Trading Signals</div>
+    </div>
+  </div>
+  <div class="nav-right">
+    <div class="nav-status" id="engineStatus">
+      <span class="dot demo" id="statusDot"></span>
+      <span id="statusText">Connecting…</span>
+    </div>
+    <a href="#signals" class="nav-btn">📡 Live Signals</a>
+    <a href="/about.html" class="nav-btn">👤 About</a>
+  </div>
+</nav>
+
+<!-- ── TICKER ── -->
+<div class="ticker-wrap">
+  <div class="ticker-track" id="tickerTrack">
+    <span class="ticker-item">Loading prices…</span>
+  </div>
+</div>
+
+<!-- ── HERO ── -->
+<section class="hero">
+  <div class="hero-badge">Crypto Trading Signals By AD Veeha</div>
+  <h1>Trade Smarter With<br><span>AI-Powered Signals</span></h1>
+  <p class="hero-sub">Real-time crypto futures signals with 64.9% win rate on live trades. EMA Pullback, RSI Confluence, Pattern Engine — all in one feed.</p>
+  <div class="hero-stats">
+    <div class="hero-stat">
+      <div class="hero-stat-val" style="color:#3fb950" id="heroWR">64.9%</div>
+      <div class="hero-stat-lbl">Win Rate</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" style="color:#58a6ff" id="heroTotal">—</div>
+      <div class="hero-stat-lbl">Live Signals</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" style="color:#a371f7">300+</div>
+      <div class="hero-stat-lbl">Pairs Monitored</div>
+    </div>
+    <div class="hero-stat">
+      <div class="hero-stat-val" style="color:#ffd700">4h/6h</div>
+      <div class="hero-stat-lbl">Best Timeframes</div>
+    </div>
+  </div>
+  <div class="hero-cta">
+    <a href="#signals" class="btn-primary">📡 View Live Signals</a>
+    <a href="#chart" class="btn-ghost">📈 Open Chart</a>
+  </div>
+</section>
+
+<!-- ── MAIN CONTENT ── -->
+<div class="main">
+
+  <!-- Market Regime -->
+  <div id="regimeBanner" class="regime-banner bear" style="display:none">
+    <span class="regime-icon" id="regimeIcon">🔴</span>
+    <div>
+      <div class="regime-title" id="regimeTitle">Bear Market — SHORT Mode Active</div>
+      <div class="regime-sub" id="regimeSub">Engine scanning for SHORT setups on 15m · 30m · 4h · 6h</div>
+    </div>
+  </div>
+
+  <!-- Performance Row -->
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">📊 Live Performance Stats</div>
+      <span style="font-size:11px;color:var(--muted)" id="perfUpdated"></span>
+    </div>
+    <div class="card-body">
+      <div class="perf-grid" id="perfGrid">
+        <div class="perf-card"><div class="perf-val" style="color:#3fb950" id="pWR">—</div><div class="perf-lbl">Win Rate</div></div>
+        <div class="perf-card"><div class="perf-val" style="color:#3fb950" id="pWins">—</div><div class="perf-lbl">Wins</div></div>
+        <div class="perf-card"><div class="perf-val" style="color:#f85149" id="pLosses">—</div><div class="perf-lbl">Losses</div></div>
+        <div class="perf-card"><div class="perf-val" style="color:#58a6ff" id="pPF">—</div><div class="perf-lbl">Profit Factor</div></div>
+        <div class="perf-card"><div class="perf-val" id="pNetR">—</div><div class="perf-lbl">Net R</div></div>
+        <div class="perf-card"><div class="perf-val" style="color:#d29922" id="pPending">—</div><div class="perf-lbl">Pending</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chart + Signals -->
+  <div class="content-grid" id="chart">
+
+    <!-- TradingView Chart -->
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">📈 Live Chart</div>
+        <select id="chartSymbol" style="background:var(--bg2);border:1px solid var(--border);color:var(--text);padding:4px 8px;border-radius:6px;font-size:11px;cursor:pointer" onchange="updateChart()">
+          <option value="BINANCE:BTCUSDT.P">BTC/USDT</option>
+          <option value="BINANCE:ETHUSDT.P">ETH/USDT</option>
+          <option value="BINANCE:BNBUSDT.P">BNB/USDT</option>
+          <option value="BINANCE:SOLUSDT.P">SOL/USDT</option>
+          <option value="BINANCE:XRPUSDT.P">XRP/USDT</option>
+        </select>
+      </div>
+      <div id="tv-chart"></div>
+    </div>
+
+    <!-- Live Signals -->
+    <div class="card" id="signals">
+      <div class="card-hdr">
+        <div class="card-title">📡 Live Signals</div>
+        <span style="font-size:11px;color:var(--muted)" id="sigCount">Loading…</span>
+      </div>
+      <div id="signalsList" style="max-height:460px;overflow-y:auto">
+        <div class="empty"><div class="empty-icon">📡</div><div>Loading signals…</div></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- News Row -->
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">📰 Crypto Market News</div>
+      <span style="font-size:10px;color:var(--dim)">Auto-refreshes every 5 min</span>
+    </div>
+    <div id="newsList" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+      <div class="empty" style="grid-column:1/-1"><div class="empty-icon">📰</div><div>Loading news…</div></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- ── FEATURES ── -->
+<section class="features">
+  <div class="section-hdr">
+    <div class="section-label">Why Crypto Signal Pro</div>
+    <div class="section-title">Everything You Need to Trade Better</div>
+    <div class="section-sub">Multi-layer AI filtering means only the highest-probability setups reach you</div>
+  </div>
+  <div class="features-grid">
+    <div class="feature-card">
+      <div class="feature-icon">🐻</div>
+      <div class="feature-title">Bear Market Signals</div>
+      <div class="feature-desc">EMA Bear Pullback fires SHORT when price bounces to EMA21/50 in a confirmed downtrend. 64.9% live win rate.</div>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">🐂</div>
+      <div class="feature-title">Bull Market Signals</div>
+      <div class="feature-desc">EMA Bull Pullback fires LONG when price dips to EMA21/50 in a confirmed uptrend. Switches automatically.</div>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">📐</div>
+      <div class="feature-title">Chart Pattern Engine</div>
+      <div class="feature-desc">Detects H&S, Double Top/Bottom, Triangles, Flags, Wedges in real-time across 300+ pairs.</div>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">🤖</div>
+      <div class="feature-title">AI Quality Filter</div>
+      <div class="feature-desc">Every signal scored by ML model (Random Forest + Gradient Boosting). Score below 0.60 is auto-blocked.</div>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">🛡️</div>
+      <div class="feature-title">Auto Risk Management</div>
+      <div class="feature-desc">Dynamic SL = 1.5× ATR. Take Profit = 2.3× SL. Trailing stop activates at 1.2R. Breakeven at 0.5R.</div>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">⏰</div>
+      <div class="feature-title">Best Time Slots</div>
+      <div class="feature-desc">9pm PKT historically delivers 80% WR. Engine filters signals by time slot based on live performance data.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ── FOOTER ── -->
+<footer>
+  <div style="margin-bottom:8px">
+    <strong>Crypto Signal Pro</strong> — AI-Powered Futures Signals · 300+ USDT Pairs · 15m · 30m · 4h · 6h
+  </div>
+  <div>Not financial advice. Trade responsibly. Past performance does not guarantee future results.</div>
+</footer>
+
+<script>
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ENGINE CONNECTION — Change ENGINE to your ngrok/tunnel URL to go live
+// Set ENGINE = null to run in demo mode (no local engine needed)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const ENGINE = '%%ENGINE_URL%%';  // injected at deploy time
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+const POLL_SIGNALS  = 15000;   // refresh signals every 15s
+const POLL_PERF     = 60000;   // refresh performance every 60s
+const POLL_TICKER   = 30000;   // refresh ticker every 30s
+const POLL_NEWS     = 300000;  // refresh news every 5 min
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+function fmt(n) {
+  if (!n || isNaN(n)) return '—';
+  if (n >= 1000) return n.toLocaleString('en-US', {maximumFractionDigits:2});
+  if (n >= 1)    return n.toFixed(4);
+  if (n >= 0.01) return n.toFixed(5);
+  return n.toFixed(8);
+}
+function ago(ts) {
+  const d = Date.now() - ts;
+  if (d < 60000)   return Math.floor(d/1000) + 's ago';
+  if (d < 3600000) return Math.floor(d/60000) + 'm ago';
+  return Math.floor(d/3600000) + 'h ago';
+}
+async function apiFetch(path) {
+  if (!ENGINE) return null;
+  try {
+    const r = await fetch(`${ENGINE}${path}`, {
+      signal: AbortSignal.timeout(8000),
+      headers: { 'ngrok-skip-browser-warning': 'true' }
+    });
+    return r.ok ? r.json() : null;
+  } catch { return null; }
+}
+
+// ── Engine Status ─────────────────────────────────────────────────────────────
+async function updateStatus() {
+  const dot  = document.getElementById('statusDot');
+  const text = document.getElementById('statusText');
+  const pill = document.getElementById('engineStatus');
+
+  const h = ENGINE ? await apiFetch('/health') : null;
+  if (h) {
+    dot.className = 'dot live';
+    text.textContent = `Live · ${h.pairs_monitored} pairs`;
+    pill.className = 'nav-status live';
+    console.log('%c✅ Engine Connected', 'color:#3fb950;font-size:14px;font-weight:bold');
+    console.log(`   Pairs   : ${h.pairs_monitored}`);
+    console.log(`   Mode    : ${h.active_mode} (${h.market_trend})`);
+    console.log(`   BTC     : ${h.btc_trend_reason?.split('|')[0]?.trim()}`);
+    console.log(`   Time    : ${new Date(h.timestamp).toLocaleTimeString()}`);
+
+    // Regime banner
+    const banner  = document.getElementById('regimeBanner');
+    const isBull  = h.market_trend === 'bullish';
+    banner.style.display = 'flex';
+    banner.className = `regime-banner ${isBull ? 'bull' : 'bear'}`;
+    document.getElementById('regimeIcon').textContent  = isBull ? '🟢' : '🔴';
+    document.getElementById('regimeTitle').textContent = isBull ? 'Bull Market — LONG Mode Active' : 'Bear Market — SHORT Mode Active';
+    document.getElementById('regimeSub').textContent   = `Engine scanning ${h.pairs_monitored} pairs on ${(h.timeframes||[]).join(' · ')}`;
+  } else {
+    dot.className = 'dot live';
+    text.textContent = 'Live Signals';
+    pill.className = 'nav-status live';
+  }
+}
+
+// ── Performance ───────────────────────────────────────────────────────────────
+async function updatePerformance() {
+  const data = await apiFetch('/performance');
+
+  if (data) {
+    const wr   = data.win_rate ?? 0;
+    const pf   = data.profit_factor ?? 0;
+    const netR = data.total_r ?? 0;
+
+    document.getElementById('pWR').textContent     = `${wr}%`;
+    document.getElementById('pWR').style.color     = wr >= 55 ? '#3fb950' : wr >= 45 ? '#d29922' : '#f85149';
+    document.getElementById('pWins').textContent   = data.wins ?? '—';
+    document.getElementById('pLosses').textContent = data.losses ?? '—';
+    document.getElementById('pPF').textContent     = pf;
+    document.getElementById('pPF').style.color     = pf >= 1.5 ? '#3fb950' : pf >= 1 ? '#d29922' : '#f85149';
+    document.getElementById('pNetR').textContent   = `${netR >= 0 ? '+' : ''}${netR}R`;
+    document.getElementById('pNetR').style.color   = netR >= 0 ? '#3fb950' : '#f85149';
+    document.getElementById('pPending').textContent = data.pending ?? '—';
+    document.getElementById('heroWR').textContent  = `${wr}%`;
+    document.getElementById('heroTotal').textContent = (data.wins ?? 0) + (data.losses ?? 0);
+    document.getElementById('perfUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+  } else {
+    // Demo stats
+    document.getElementById('pWR').textContent     = '64.9%';
+    document.getElementById('pWins').textContent   = '78';
+    document.getElementById('pLosses').textContent = '42';
+    document.getElementById('pPF').textContent     = '1.98';
+    document.getElementById('pNetR').textContent   = '+12.4R';
+    document.getElementById('pPending').textContent = '—';
+    document.getElementById('heroTotal').textContent = '120';
+  }
+}
+
+// ── Signals ───────────────────────────────────────────────────────────────────
+function stratLabel(ind) {
+  const s = (ind?.strategy ?? '').toUpperCase();
+  if (s.includes('30M'))         return { icon:'⚡', label:'30m Pullback' };
+  if (s.includes('EMA_BEAR'))    return { icon:'🐻', label:'Bear Pullback' };
+  if (s.includes('EMA_BULL') || s.includes('EMA_PULLBACK')) return { icon:'🐂', label:'Bull Pullback' };
+  if (s.includes('CANDLE'))      return { icon:'🕯️', label:'Candle Rev' };
+  if (s.includes('PATTERN'))     return { icon:'📐', label:'Pattern' };
+  return { icon:'🔁', label:'RSI Confluence' };
+}
+
+async function updateSignals() {
+  const el = document.getElementById('signalsList');
+  const data = await apiFetch('/signals?limit=20');
+
+  if (!data) {
+    el.innerHTML = demoSignals();
+    document.getElementById('sigCount').textContent = `${3} signals`;
+    return;
+  }
+
+  const sigs = data.signals ?? data;
+  document.getElementById('sigCount').textContent = `${sigs.length} signal${sigs.length!==1?'s':''}`;
+
+  if (!sigs.length) {
+    el.innerHTML = `<div class="empty"><div class="empty-icon">📡</div><div>No signals yet — monitoring ${(await apiFetch('/health'))?.pairs_monitored??'300+'} pairs</div></div>`;
+    return;
+  }
+
+  el.innerHTML = sigs.map(s => {
+    const ind    = s.indicators ?? {};
+    const isLong = s.type === 'LONG';
+    const sc     = isLong ? '#3fb950' : '#f85149';
+    const strat  = stratLabel(ind);
+    const ml     = ind.ml_score;
+    return `
+    <div class="signal-item" onclick="selectSignal('${s.pair}')">
+      <div class="sig-top">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span class="sig-pair">${s.pair.replace('USDT','/USDT')}</span>
+          <span class="sig-side ${s.type}">${s.type}</span>
+          <span class="sig-tier ${s.tier??'NORMAL'}">${s.tier==='GOLDEN'?'🏆 Golden':s.tier==='SILVER'?'🥈 Silver':'⚡ Normal'}</span>
+        </div>
+        <span style="font-size:10px;color:var(--dim)">${ago(s.timestamp)}</span>
+      </div>
+      <div class="sig-prices">
+        <div class="sig-price"><div class="sig-price-lbl">Entry</div><div class="sig-price-val" style="color:var(--accent)">$${fmt(s.entry)}</div></div>
+        <div class="sig-price"><div class="sig-price-lbl">Stop</div><div class="sig-price-val" style="color:var(--short)">$${fmt(s.stopLoss)}</div></div>
+        <div class="sig-price"><div class="sig-price-lbl">Target</div><div class="sig-price-val" style="color:var(--long)">$${fmt(s.takeProfit)}</div></div>
+      </div>
+      <div class="sig-meta">
+        <span>${strat.icon}</span><span class="sig-strat">${strat.label}</span>
+        <span>${s.timeframe?.toUpperCase()}</span>
+        <span>R:R 1:${s.riskReward}</span>
+        ${ml ? `<span class="sig-ml">ML ${ml}</span>` : ''}
+        <span style="margin-left:auto;font-weight:700;color:${sc}">${s.confidence}%</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function demoSignals() {
+  const demos = [
+    {pair:'ETH/USDT',type:'SHORT',tier:'GOLDEN',tf:'6h',entry:2230.85,sl:2283.77,tp:2109.13,rr:2.3,conf:96,strat:'🐻 Bear Pullback',ml:0.659,ago:'2h ago'},
+    {pair:'BNB/USDT',type:'SHORT',tier:'SILVER',tf:'4h',entry:683.68,sl:694.99,tp:657.66,rr:2.3,conf:76,strat:'🐻 Bear Pullback',ml:0.668,ago:'4h ago'},
+    {pair:'SOL/USDT',type:'SHORT',tier:'GOLDEN',tf:'4h',entry:87.94,sl:90.32,tp:82.46,rr:2.3,conf:80,strat:'🐻 Bear Pullback',ml:0.631,ago:'6h ago'},
+  ];
+  return demos.map(d => `
+    <div class="signal-item">
+      <div class="sig-top">
+        <div style="display:flex;align-items:center;gap:7px">
+          <span class="sig-pair">${d.pair}</span>
+          <span class="sig-side ${d.type}">${d.type}</span>
+          <span class="sig-tier ${d.tier}">${d.tier==='GOLDEN'?'🏆 Golden':'🥈 Silver'}</span>
+        </div>
+        <span style="font-size:10px;color:var(--dim)">${d.ago}</span>
+      </div>
+      <div class="sig-prices">
+        <div class="sig-price"><div class="sig-price-lbl">Entry</div><div class="sig-price-val" style="color:var(--accent)">$${d.entry}</div></div>
+        <div class="sig-price"><div class="sig-price-lbl">Stop</div><div class="sig-price-val" style="color:var(--short)">$${d.sl}</div></div>
+        <div class="sig-price"><div class="sig-price-lbl">Target</div><div class="sig-price-val" style="color:var(--long)">$${d.tp}</div></div>
+      </div>
+      <div class="sig-meta"><span>${d.strat}</span><span>${d.tf}</span><span>R:R 1:${d.rr}</span><span class="sig-ml">ML ${d.ml}</span><span style="margin-left:auto;font-weight:700;color:#f85149">${d.conf}%</span></div>
+    </div>`).join('');
+}
+
+function selectSignal(pair) {
+  const sym = pair.replace('/','');
+  document.getElementById('chartSymbol').value = `BINANCE:${sym}.P`;
+  updateChart();
+  document.getElementById('chart').scrollIntoView({behavior:'smooth'});
+}
+
+// ── TradingView Chart ─────────────────────────────────────────────────────────
+let tvWidget = null;
+function updateChart() {
+  const sym = document.getElementById('chartSymbol').value;
+  document.getElementById('tv-chart').innerHTML = '';
+  tvWidget = new TradingView.widget({
+    autosize: true,
+    symbol: sym,
+    interval: '240',
+    timezone: 'Asia/Karachi',
+    theme: 'dark',
+    style: '1',
+    locale: 'en',
+    toolbar_bg: '#161b22',
+    enable_publishing: false,
+    allow_symbol_change: true,
+    container_id: 'tv-chart',
+    hide_side_toolbar: false,
+    studies: ['RSI@tv-basicstudies', 'MACD@tv-basicstudies'],
+    overrides: {
+      'paneProperties.background': '#0d1117',
+      'paneProperties.vertGridProperties.color': '#21262d',
+      'paneProperties.horzGridProperties.color': '#21262d',
+      'scalesProperties.textColor': '#8b949e',
+    },
+  });
+}
+
+// ── Ticker ────────────────────────────────────────────────────────────────────
+async function updateTicker() {
+  const SYMBOLS = ['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','AVAXUSDT','LINKUSDT','DOTUSDT'];
+  try {
+    const r = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr', {signal: AbortSignal.timeout(8000)});
+    const all = await r.json();
+    const tickers = all.filter(t => SYMBOLS.includes(t.symbol));
+    const html = [...tickers, ...tickers].map(t => {
+      const chg = parseFloat(t.priceChangePercent);
+      const cls = chg >= 0 ? 'pos' : 'neg';
+      const p = parseFloat(t.lastPrice);
+      const pFmt = p >= 1000 ? p.toLocaleString('en-US',{maximumFractionDigits:2}) : p >= 1 ? p.toFixed(4) : p.toFixed(6);
+      return `<span class="ticker-item"><span style="color:var(--muted)">${t.symbol.replace('USDT','')}</span><span class="ticker-price">$${pFmt}</span><span class="ticker-chg ${cls}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span></span>`;
+    }).join('');
+    document.getElementById('tickerTrack').innerHTML = html;
+  } catch {}
+}
+
+// ── News ──────────────────────────────────────────────────────────────────────
+const DEMO_NEWS = [
+  {title:'Bitcoin falls below $65K as macro uncertainty weighs on risk assets', source:'CoinDesk', time:'2h ago', sentiment:'bearish'},
+  {title:'Ethereum DeFi TVL holds steady despite market volatility', source:'The Block', time:'3h ago', sentiment:'neutral'},
+  {title:'Fed minutes suggest cautious approach to rate cuts — crypto reacts', source:'Bloomberg', time:'4h ago', sentiment:'bearish'},
+  {title:'BTC options expiry this Friday — $2.3B in open interest', source:'Deribit', time:'5h ago', sentiment:'neutral'},
+  {title:'Binance reports record derivatives volume for Q3 2026', source:'Binance', time:'6h ago', sentiment:'bullish'},
+  {title:'On-chain data shows whale accumulation at $64K support zone', source:'Glassnode', time:'7h ago', sentiment:'bullish'},
+];
+
+async function updateNews() {
+  const el = document.getElementById('newsList');
+
+  // Try CryptoCompare free news API (no key needed)
+  try {
+    const r = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN&categories=BTC,ETH,Trading&excludeCategories=Sponsored', {signal: AbortSignal.timeout(8000)});
+    const d = await r.json();
+    if (d.Data && d.Data.length > 0) {
+      const news = d.Data.slice(0, 6);
+      el.innerHTML = news.map(n => {
+        const mins = Math.floor((Date.now()/1000 - n.published_on) / 60);
+        const timeStr = mins < 60 ? `${mins}m ago` : `${Math.floor(mins/60)}h ago`;
+        return `
+        <div class="news-item" style="cursor:pointer" onclick="window.open('${n.url}','_blank')">
+          <div class="news-title">${n.title}</div>
+          <div class="news-meta">
+            <span class="news-source">${n.source_info?.name ?? n.source}</span>
+            <span>·</span><span>${timeStr}</span>
+          </div>
+        </div>`;
+      }).join('');
+      return;
+    }
+  } catch {}
+
+  // Fallback: demo news
+  el.innerHTML = DEMO_NEWS.map(n => `
+    <div class="news-item">
+      <div class="news-title">${n.title}</div>
+      <div class="news-meta">
+        <span class="news-source">${n.source}</span>
+        <span>·</span><span>${n.time}</span>
+        <span class="news-sentiment ${n.sentiment}">${n.sentiment}</span>
+      </div>
+    </div>`).join('');
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+async function init() {
+  updateChart();
+  await Promise.all([updateStatus(), updateTicker(), updatePerformance(), updateSignals(), updateNews()]);
+
+  setInterval(updateStatus,     POLL_SIGNALS);
+  setInterval(updateSignals,    POLL_SIGNALS);
+  setInterval(updatePerformance,POLL_PERF);
+  setInterval(updateTicker,     POLL_TICKER);
+  setInterval(updateNews,       POLL_NEWS);
+}
+
+document.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>

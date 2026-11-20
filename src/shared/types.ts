@@ -11,48 +11,24 @@ export interface OHLCV {
 
 // ─── Timeframes ───────────────────────────────────────────────────────────────
 
-export type Timeframe = '15m' | '30m' | '4h' | '6h' | '1m' | '5m' | '1h' | '1d';
+// Active timeframes — 1h blocked (14.3% WR), 15m not used in production
+// Engine scans: 15m, 30m, 4h, 6h — strategies fire on 30m/4h/6h only
+export type Timeframe = '30m' | '4h' | '6h' | '15m' | '1m' | '5m' | '1h' | '1d';
 
 export const TIMEFRAME_LABELS: Record<Timeframe, string> = {
-  '15m':'15 Min','30m':'30 Min','4h':'4 Hour','6h':'6 Hour',
+  '30m':'30 Min','4h':'4 Hour','6h':'6 Hour','15m':'15 Min',
   '1m':'1 Min','5m':'5 Min','1h':'1 Hour','1d':'1 Day',
 };
 
 export const TF_TO_TV: Record<Timeframe, string> = {
-  '1m':'1','5m':'5','15m':'15','30m':'30','1h':'60','4h':'240','6h':'360','1d':'1D',
+  '30m':'30','4h':'240','6h':'360','15m':'15',
+  '1m':'1','5m':'5','1h':'60','1d':'1D',
 };
 
-// ─── 30 Pairs (extended to accept any Binance USDT pair from Python engine) ──
+// Engine monitors 300+ USDT pairs dynamically — CryptoPair accepts any string
+export type CryptoPair = string;
 
-// Base known pairs kept for backward compatibility with settings UI
-export type CryptoPair =
-  | 'BTCUSDT' | 'ETHUSDT' | 'SOLUSDT' | 'BNBUSDT'
-  | 'XRPUSDT' | 'ADAUSDT' | 'AVAXUSDT' | 'DOTUSDT'
-  | 'MATICUSDT' | 'LINKUSDT' | 'LTCUSDT' | 'UNIUSDT'
-  | 'ATOMUSDT' | 'NEARUSDT' | 'APTUSDT' | 'ARBUSDT'
-  | 'OPUSDT' | 'INJUSDT' | 'TIAUSDT' | 'SUIUSDT'
-  | 'SEIUSDT' | 'PYTHUSDT' | 'JUPUSDT' | 'WIFUSDT'
-  | 'PEPEUSDT' | 'FLOKIUSDT' | 'DOGEUSDT' | 'SHIBUSDT'
-  | 'TRXUSDT' | 'XLMUSDT'
-  | string;  // ← accepts ANY Binance USDT pair from the 140-pair engine
-
-export const ALL_PAIRS: CryptoPair[] = [
-  'BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT',
-  'XRPUSDT','ADAUSDT','AVAXUSDT','DOTUSDT',
-  'MATICUSDT','LINKUSDT','LTCUSDT','UNIUSDT',
-  'ATOMUSDT','NEARUSDT','APTUSDT','ARBUSDT',
-  'OPUSDT','INJUSDT','TIAUSDT','SUIUSDT',
-  'SEIUSDT','PYTHUSDT','JUPUSDT','WIFUSDT',
-  'PEPEUSDT','FLOKIUSDT','DOGEUSDT','SHIBUSDT',
-  'TRXUSDT','XLMUSDT',
-];
-
-export const DEFAULT_PAIRS: CryptoPair[] = [
-  'BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT',
-  'ADAUSDT','AVAXUSDT','DOTUSDT','MATICUSDT','LINKUSDT',
-];
-
-export const DEFAULT_TIMEFRAMES: Timeframe[] = ['15m','30m','1h','4h','6h'];
+export const DEFAULT_TIMEFRAMES: Timeframe[] = ['30m', '4h', '6h'];
 
 // ─── Signal Tier ─────────────────────────────────────────────────────────────
 /**
@@ -272,6 +248,8 @@ export interface PerformanceStats {
   avgRRAchieved:   number;
   avgRRTarget:     number;
   profitFactor:    number;   // total wins / total losses (in R units)
+  netR?:           number;   // total R gained (wins) minus total R lost
+  avgRRLoss?:      number;   // avg R on losses (negative)
   bestPair:        string;
   bestTimeframe:   string;
   bestTier:        string;
@@ -281,7 +259,7 @@ export interface PerformanceStats {
   byTier:          Record<string, { wins: number; losses: number; winRate: number }>;
   byType:          Record<string, { wins: number; losses: number; winRate: number }>;
   last30Days:      SignalOutcome[];
-  equityCurve:     { date: string; cumR: number }[];  // cumulative R units over time
+  equityCurve:     { date: string; cumR: number }[];
 }
 
 export interface GetPerformanceRequest  { type: 'GET_PERFORMANCE'; }
@@ -348,7 +326,7 @@ export const DEFAULT_BINANCE_CONFIG: BinanceConfig = {
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {
-  activePairs:          DEFAULT_PAIRS,
+  activePairs:          [],
   activeTimeframes:     DEFAULT_TIMEFRAMES,
   confidenceThreshold:  60,
   notificationsEnabled: true,

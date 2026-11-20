@@ -36,7 +36,7 @@ function winRateGradient(wr: number): string {
 const GLOBAL_CSS = `
   @keyframes spin    { to { transform: rotate(360deg); } }
   @keyframes fadeIn  { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
-  @keyframes pulse   { 0%,100%{opacity:1} 50%{opacity:.5} }
+  @keyframes pulse   { 0%,100%{opacity:1} 50%{opacity:.3} }
   @keyframes shimmer {
     0%   { background-position: -400px 0; }
     100% { background-position:  400px 0; }
@@ -353,13 +353,75 @@ const BreakdownTable: React.FC<{
 
 // ─── Signal History Row ───────────────────────────────────────────────────────
 
-const HistoryRow: React.FC<{ o:SignalOutcome; idx:number }> = ({ o, idx }) => {
+const HistoryRow: React.FC<{ o:SignalOutcome; idx:number; onResolved?:()=>void }> = ({ o, idx, onResolved }) => {
   const [open, setOpen] = useState(false);
   const s       = o.signal;
   const isLong  = s.type === "LONG";
   const sideCol = isLong ? "#3fb950" : "#f85149";
   const tierMap: Record<string,string> = { GOLDEN:"🏆", SILVER:"🥈", NORMAL:"⚡" };
   const rrColor = o.status === "WIN" ? "#3fb950" : o.status === "LOSS" ? "#f85149" : "#8b949e";
+
+  // ── Live price tracking for PENDING signals ──────────────────────────────
+  const [livePrice, setLivePrice] = useState<number | null>(null);
+  const [liveTick,  setLiveTick]  = useState(0);   // increments on each fetch
+
+  useEffect(() => {
+    if (o.status !== "PENDING") return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval>;
+
+    const fetchPrice = async () => {
+      try {
+        const r = await fetch(
+          `https://api.binance.com/api/v3/ticker/price?symbol=${s.pair}`,
+          { signal: AbortSignal.timeout(4000) }
+        );
+        if (!r.ok || cancelled) return;
+        const d = await r.json();
+        const p = parseFloat(d.price);
+        if (isNaN(p) || cancelled) return;
+        setLivePrice(p);
+        setLiveTick(t => t + 1);
+
+        // Check if hit TP or SL — trigger parent reload if so
+        if (isLong) {
+          if (p >= s.takeProfit || p <= s.stopLoss) onResolved?.();
+        } else {
+          if (p <= s.takeProfit || p >= s.stopLoss) onResolved?.();
+        }
+      } catch { /* network error — keep polling */ }
+    };
+
+    fetchPrice();
+    timer = setInterval(fetchPrice, 10_000);   // refresh every 10s
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [o.status, s.pair, s.takeProfit, s.stopLoss, isLong, onResolved]);
+
+  // ── Progress calculations ─────────────────────────────────────────────────
+  const slDist = Math.abs(s.entry - s.stopLoss);
+  const tpDist = Math.abs(s.takeProfit - s.entry);
+
+  const curR = livePrice && slDist > 0
+    ? (isLong ? (livePrice - s.entry) / slDist : (s.entry - livePrice) / slDist)
+    : null;
+
+  const slCushion = livePrice && slDist > 0
+    ? (isLong ? (livePrice - s.stopLoss) / slDist * 100 : (s.stopLoss - livePrice) / slDist * 100)
+    : null;
+
+  // pct = how far from entry toward TP (0% = at entry, 100% = at TP)
+  const pctToTP = livePrice && tpDist > 0
+    ? Math.min(100, Math.max(-50,
+        isLong
+          ? (livePrice - s.entry) / tpDist * 100
+          : (s.entry - livePrice) / tpDist * 100
+      ))
+    : null;
+
+  const inProfit  = curR !== null && curR > 0;
+  const nearSL    = slCushion !== null && slCushion < 20;
+  const liveColor = nearSL ? "#f85149" : inProfit ? "#3fb950" : "#d29922";
 
   return (
     <>
@@ -418,13 +480,19 @@ const HistoryRow: React.FC<{ o:SignalOutcome; idx:number }> = ({ o, idx }) => {
           1:{s.riskReward}
         </td>
 
-        {/* Achieved R */}
+        {/* Achieved R — live for PENDING */}
         <td style={{ padding:"11px 12px" }}>
-          <span style={{ fontSize:13, fontWeight:800, color:rrColor }}>
-            {o.rrAchieved !== undefined
-              ? (o.rrAchieved >= 0 ? "+" : "") + o.rrAchieved + "R"
-              : <span style={{ color:"#484f58" }}>—</span>}
-          </span>
+          {o.status === "PENDING" && curR !== null ? (
+            <span style={{ fontSize:13, fontWeight:800, color:liveColor }}>
+              {curR >= 0 ? "+" : ""}{curR.toFixed(2)}R
+            </span>
+          ) : (
+            <span style={{ fontSize:13, fontWeight:800, color:rrColor }}>
+              {o.rrAchieved !== undefined
+                ? (o.rrAchieved >= 0 ? "+" : "") + o.rrAchieved + "R"
+                : <span style={{ color:"#484f58" }}>—</span>}
+            </span>
+          )}
         </td>
 
         {/* Confidence */}
@@ -459,6 +527,89 @@ const HistoryRow: React.FC<{ o:SignalOutcome; idx:number }> = ({ o, idx }) => {
           {open ? "▲" : "▼"}
         </td>
       </tr>
+
+      {/* ── Live progress bar for PENDING signals ── */}
+      {o.status === "PENDING" && (
+        <tr style={{ background: idx % 2 === 0 ? "#0d1117" : "#0f1419" }}>
+          <td colSpan={14} style={{ padding:"0 12px 10px", borderBottom:"1px solid #21262d" }}>
+            <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+
+              {/* Progress bar: SL ← [current] → TP */}
+              <div style={{ position:"relative", height:8, background:"#21262d", borderRadius:4, overflow:"visible" }}>
+                {/* SL zone (red, left) */}
+                <div style={{ position:"absolute", left:0, top:0, bottom:0, width:"15%",
+                  background:"rgba(248,81,73,.2)", borderRadius:"4px 0 0 4px" }} />
+                {/* TP zone (green, right) */}
+                <div style={{ position:"absolute", right:0, top:0, bottom:0, width:"15%",
+                  background:"rgba(63,185,80,.2)", borderRadius:"0 4px 4px 0" }} />
+                {/* Filled bar — entry to current price */}
+                {pctToTP !== null && (
+                  <div style={{
+                    position:"absolute", left:0, top:0, bottom:0,
+                    width:`${Math.max(0, Math.min(100, pctToTP))}%`,
+                    background: nearSL
+                      ? "linear-gradient(90deg,#f85149,#ff7b72)"
+                      : pctToTP >= 70
+                      ? "linear-gradient(90deg,#3fb950,#56d364)"
+                      : "linear-gradient(90deg,#d29922,#e3b341)",
+                    borderRadius:4,
+                    transition:"width .8s ease",
+                  }} />
+                )}
+                {/* Current price marker */}
+                {pctToTP !== null && (
+                  <div style={{
+                    position:"absolute", top:"-3px", bottom:"-3px",
+                    left:`calc(${Math.max(0, Math.min(100, pctToTP))}% - 1px)`,
+                    width:2, background:liveColor,
+                    borderRadius:2, boxShadow:`0 0 4px ${liveColor}`,
+                    transition:"left .8s ease",
+                  }} />
+                )}
+              </div>
+
+              {/* Labels row */}
+              <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", fontSize:10 }}>
+                <span style={{ color:"#f85149", fontWeight:700 }}>
+                  SL ${fmtPrice(s.stopLoss)}
+                </span>
+                <div style={{ display:"flex", gap:10, alignItems:"center" }}>
+                  {livePrice ? (
+                    <>
+                      <span style={{ color:liveColor, fontWeight:800, fontSize:11 }}>
+                        {curR !== null ? (curR >= 0 ? "+" : "") + curR.toFixed(2) + "R" : ""}
+                      </span>
+                      <span style={{ color:"#8b949e" }}>
+                        ${fmtPrice(livePrice)}
+                      </span>
+                      {slCushion !== null && (
+                        <span style={{ color: nearSL ? "#f85149" : "#484f58" }}>
+                          SL cushion {slCushion.toFixed(0)}%
+                        </span>
+                      )}
+                      {pctToTP !== null && pctToTP > 0 && (
+                        <span style={{ color:"#8b949e" }}>
+                          {pctToTP.toFixed(0)}% to TP
+                        </span>
+                      )}
+                      <span style={{ color:"#30363d", fontSize:9 }}>
+                        ↻ {liveTick > 0 ? `${liveTick * 10}s ago` : "live"}
+                      </span>
+                    </>
+                  ) : (
+                    <span style={{ color:"#484f58", fontSize:10, animation:"pulse 1s infinite" }}>
+                      fetching price…
+                    </span>
+                  )}
+                </div>
+                <span style={{ color:"#3fb950", fontWeight:700 }}>
+                  TP ${fmtPrice(s.takeProfit)}
+                </span>
+              </div>
+            </div>
+          </td>
+        </tr>
+      )}
 
       {/* ── Expanded detail ── */}
       {open && (
@@ -543,10 +694,8 @@ type SortKey    = "time" | "rr" | "conf" | "pair";
 type SectionKey = "overview" | "breakdown" | "history";
 
 const PYTHON_ENGINE_URL  = "http://localhost:8732";
-const RAILWAY_ENGINE_URL = "https://crypto-signal-engine-production-a5bd.up.railway.app";
 
 // ── Source type ───────────────────────────────────────────────────────────────
-type BoardSource = "local" | "railway";
 
 const FILTER_CFG: Record<FilterType,{ icon:string; label:string; color:string; border:string; activeBg:string }> = {
   ALL:     { icon:"🔵", label:"All",     color:"#58a6ff", border:"rgba(88,166,255,.4)",  activeBg:"rgba(88,166,255,.12)"  },
@@ -559,17 +708,20 @@ const FILTER_CFG: Record<FilterType,{ icon:string; label:string; color:string; b
 // ─── Build PerformanceStats + SignalOutcome[] from Python engine /performance ──
 // Single source of truth — engine DB tracks ALL resolved signals including ones
 // that closed before the extension's 5-second poll had a chance to see them.
-// The /performance endpoint now returns LIVE-ONLY stats (backtest sources filtered).
-function buildStatsFromEngine(data: any): { stats: PerformanceStats; outcomes: SignalOutcome[] } {
+// The /performance endpoint returns LIVE-ONLY stats (backtest sources filtered by db.py).
+function buildStatsFromEngine(data: any): { stats: PerformanceStats; outcomes: SignalOutcome[]; newRules: any } {
   const recent: any[] = data.recent ?? [];
 
-  // Use pre-computed live-only stats from the engine when available
-  // (db.py filters out all backtest sources server-side)
-  const serverWins   = data.wins   ?? null;
-  const serverLosses = data.losses ?? null;
-  const serverWR     = data.win_rate ?? null;
+  // Server-computed live-only totals — always authoritative
+  const serverWins   = data.wins         ?? null;
+  const serverLosses = data.losses       ?? null;
+  const serverWR     = data.win_rate     ?? null;
   const serverPF     = data.profit_factor ?? null;
-  const serverTotalR = data.total_r ?? null;
+  const serverNetR   = data.total_r      ?? null;
+  const serverAvgW   = data.avg_rr_win   ?? null;
+  const serverAvgL   = data.avg_rr_loss  ?? null;
+  // New-rules stats — signals that would pass today's filters (forward-looking WR)
+  const newRules     = data.new_rules    ?? null;
 
   const outcomes: SignalOutcome[] = recent
     .filter((r: any) => (r.confidence ?? 0) >= 65)
@@ -645,20 +797,25 @@ function buildStatsFromEngine(data: any): { stats: PerformanceStats; outcomes: S
   });
 
   const stats: PerformanceStats = {
-    // Prefer server-computed live-only values (backtest already filtered by db.py)
+    // ALL totals come from server (live-only, backtest filtered)
     totalSignals: serverWins !== null ? (serverWins + (serverLosses ?? 0) + (data.pending ?? 0)) : outcomes.length,
     wins:         serverWins   ?? wins.length,
     losses:       serverLosses ?? losses.length,
     pending, expired,
-    winRate:      serverWR     ?? winRate,
-    avgRRAchieved, avgRRTarget,
+    winRate:      serverWR !== null ? parseFloat(serverWR.toFixed(1))   : winRate,
+    // avgRRAchieved: prefer server value (covers all wins, not just recent 104)
+    avgRRAchieved: serverAvgW ?? avgRRAchieved,
+    avgRRTarget,
     profitFactor: serverPF     ?? profitFactor,
+    // Extra fields surfaced from server
+    netR:         serverNetR   ?? parseFloat((wins.reduce((s,o)=>s+(o.rrAchieved??0),0) - Math.abs(losses.reduce((s,o)=>s+(o.rrAchieved??0),0))).toFixed(2)),
+    avgRRLoss:    serverAvgL   ?? (losses.length > 0 ? parseFloat((losses.reduce((s,o)=>s+(o.rrAchieved??0),0)/losses.length).toFixed(2)) : 0),
     bestPair: best(byPair), bestTimeframe: best(byTimeframe), bestTier: best(byTier),
     avgConfidence, byPair, byTimeframe, byTier, byType,
     last30Days: outcomes.slice(0, 100), equityCurve,
   };
 
-  return { stats, outcomes };
+  return { stats, outcomes, newRules };
 }
 
 const PerformancePage: React.FC = () => {
@@ -666,6 +823,7 @@ const PerformancePage: React.FC = () => {
   const [outcomes,    setOutcomes]    = useState<SignalOutcome[]>([]);
   const [loading,     setLoading]     = useState(true);
   const [syncing,     setSyncing]     = useState(false);
+  const [newRulesStats, setNewRulesStats] = useState<{wins:number;losses:number;win_rate:number;profit_factor:number;total_r:number;avg_rr_win:number} | null>(null);
   const [syncResult,  setSyncResult]  = useState("");
   const [filter,      setFilter]      = useState<FilterType>("ALL");
   const [sortKey,     setSortKey]     = useState<SortKey>("time");
@@ -676,50 +834,48 @@ const PerformancePage: React.FC = () => {
   const [regime,      setRegime]      = useState<string>("");
   const [btcReason,   setBtcReason]   = useState<string>("");
   const [backtestSummary, setBacktestSummary] = useState<{total:number;wins:number;win_rate:number}|null>(null);
-  // ── Source selector — which engine's board to show ────────────────────────
-  const [boardSource, setBoardSource] = useState<BoardSource>("local");
-  const [railwayStatus, setRailwayStatus] = useState<"unknown"|"online"|"offline">("unknown");
+  // ── Source selector ──────────────────────────────────────────────────────
+  const [boardSource] = useState<string>("local");
+  const [tvSymbol, setTvSymbol]   = useState<string>("BTCUSDT");
+
+  const TV_PAIRS = [
+    "BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT",
+    "ADAUSDT","AVAXUSDT","DOTUSDT","LINKUSDT","NEARUSDT",
+  ];
 
   const load = useCallback(async () => {
     try {
-      const engineUrl = boardSource === "railway" ? RAILWAY_ENGINE_URL : PYTHON_ENGINE_URL;
+      const engineUrl = PYTHON_ENGINE_URL;
 
       // ── PRIMARY: Python engine is the single source of truth ─────────────
-      // Engine DB has ALL resolved signals including ones that closed before
-      // the extension's 5s poll window. Extension local tracker misses these.
       let loaded = false;
       try {
-        const r = await fetch(`${engineUrl}/performance`, { signal: AbortSignal.timeout(boardSource === "railway" ? 8000 : 4000) });
+        const r = await fetch(`${engineUrl}/performance`, { signal: AbortSignal.timeout(4000) });
         if (r.ok) {
           const data = await r.json();
-          const { stats, outcomes } = buildStatsFromEngine(data);
+          const { stats, outcomes, newRules } = buildStatsFromEngine(data);
           setStats(stats);
           setOutcomes(outcomes);
+          if (newRules) setNewRulesStats(newRules);
           setEngineOnline(true);
-          if (boardSource === "railway") setRailwayStatus("online");
-          // Capture backtest summary from the new endpoint shape
           if (data.backtest_summary) setBacktestSummary(data.backtest_summary);
           loaded = true;
-          // Fetch regime info from /health (local only — Railway doesn't need it)
-          if (boardSource === "local") {
-            try {
-              const rs = await fetch(`${engineUrl}/health`, { signal: AbortSignal.timeout(3000) });
-              if (rs.ok) {
-                const sd = await rs.json();
-                setRegime(sd.market_trend ?? "");
-                setBtcReason(sd.btc_trend_reason ?? "");
-              }
-            } catch { /* non-critical */ }
-          }
+          // Fetch regime info from /health
+          try {
+            const rs = await fetch(`${engineUrl}/health`, { signal: AbortSignal.timeout(3000) });
+            if (rs.ok) {
+              const sd = await rs.json();
+              setRegime(sd.market_trend ?? "");
+              setBtcReason(sd.btc_trend_reason ?? "");
+            }
+          } catch { /* non-critical */ }
         }
       } catch {
         setEngineOnline(false);
-        if (boardSource === "railway") setRailwayStatus("offline");
       }
 
       // ── FALLBACK: extension local tracker if engine offline ───────────────
-      // Only fallback for local mode — Railway offline means no data, don't mix sources
-      if (!loaded && boardSource === "local") {
+      if (!loaded) {
         const resp = await browser.runtime.sendMessage({ type: "GET_PERFORMANCE" }) as any;
         if (resp?.stats)    setStats(resp.stats);
         if (resp?.outcomes) setOutcomes(resp.outcomes);
@@ -792,23 +948,6 @@ const PerformancePage: React.FC = () => {
 
   const noData = !stats || stats.totalSignals === 0;
 
-  // ── Railway offline banner ────────────────────────────────────────────────
-  const RailwayOfflineBanner = boardSource === "railway" && railwayStatus === "offline" ? (
-    <div style={{
-      margin:"16px 24px 0",
-      padding:"10px 16px",
-      background:"rgba(248,81,73,.08)", border:"1px solid rgba(248,81,73,.25)",
-      borderRadius:8, fontSize:12, color:"#f85149", display:"flex", alignItems:"center", gap:8
-    }}>
-      <span>🚂</span>
-      <span>Railway engine offline — signals from cloud not available. <strong>Local board is unaffected.</strong></span>
-      <button onClick={() => setBoardSource("local")} style={{
-        marginLeft:"auto", padding:"3px 10px", borderRadius:6, border:"1px solid rgba(248,81,73,.4)",
-        background:"transparent", color:"#f85149", cursor:"pointer", fontSize:11, fontWeight:700
-      }}>Switch to Local</button>
-    </div>
-  ) : null;
-
   // ── Win/Loss counts for filter badges ────────────────────────────────────
   const filterCounts: Record<FilterType,number> = {
     ALL:     outcomes.length,
@@ -849,47 +988,7 @@ const PerformancePage: React.FC = () => {
           {/* Engine status pill */}
           <div style={{ display:"flex", alignItems:"center", gap:8 }}>
 
-            {/* ── Source toggle: Local / Railway ── */}
-            <div style={{
-              display:"flex", alignItems:"center", gap:2,
-              background:"#161b22", border:"1px solid #30363d",
-              borderRadius:20, padding:3,
-            }}>
-              {(["local","railway"] as BoardSource[]).map(src => {
-                const active = boardSource === src;
-                const isRailway = src === "railway";
-                const railOffline = isRailway && railwayStatus === "offline";
-                return (
-                  <button
-                    key={src}
-                    onClick={() => setBoardSource(src)}
-                    title={isRailway ? "Railway cloud engine (24h performance)" : "Local engine"}
-                    style={{
-                      padding:"4px 12px", borderRadius:16, border:"none",
-                      fontSize:11, fontWeight:700, cursor:"pointer",
-                      background: active ? (isRailway ? "rgba(130,100,255,0.25)" : "rgba(88,166,255,0.2)") : "transparent",
-                      color: active
-                        ? (isRailway ? "#a78bfa" : "#58a6ff")
-                        : "#8b949e",
-                      transition:"all .15s",
-                      opacity: railOffline ? 0.5 : 1,
-                    }}
-                  >
-                    {isRailway ? "🚂 Railway" : "💻 Local"}
-                    {isRailway && railwayStatus === "online" && (
-                      <span style={{ marginLeft:5, width:6, height:6, borderRadius:"50%",
-                        background:"#a78bfa", display:"inline-block",
-                        boxShadow:"0 0 5px #a78bfa" }} />
-                    )}
-                    {isRailway && railwayStatus === "offline" && (
-                      <span style={{ marginLeft:5, fontSize:9, color:"#f85149" }}>✕</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Engine status pill */}
+          {/* Engine status pill */}
             <div style={{ display:"flex", alignItems:"center", gap:6,
               background: engineOnline ? "rgba(63,185,80,.08)" : "rgba(248,81,73,.08)",
               border:`1px solid ${engineOnline ? "rgba(63,185,80,.3)" : "rgba(248,81,73,.3)"}`,
@@ -899,9 +998,7 @@ const PerformancePage: React.FC = () => {
                   boxShadow: engineOnline ? "0 0 6px #3fb950" : "none" }} />
               <span style={{ fontSize:11, fontWeight:700,
                 color: engineOnline ? "#3fb950" : "#f85149" }}>
-                {boardSource === "railway"
-                  ? (engineOnline ? "Railway Live" : "Railway Offline")
-                  : (engineOnline ? "Engine Online" : "Engine Offline")}
+                {engineOnline ? "Engine Online" : "Engine Offline"}
               </span>
             </div>
           </div>
@@ -933,8 +1030,6 @@ const PerformancePage: React.FC = () => {
       </div>
 
       {/* ── SYNC RESULT TOAST ─────────────────────────────────────────────── */}
-      {/* ── RAILWAY OFFLINE BANNER ──────────────────────────────────────── */}
-      {RailwayOfflineBanner}
 
       {syncResult && (
         <div style={{ maxWidth:1200, margin:"12px auto 0", padding:"0 24px" }}>
@@ -947,6 +1042,42 @@ const PerformancePage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* ── TRADINGVIEW CHART ─────────────────────────────────────────────── */}
+      <div style={{ background:"#0d1117", borderBottom:"1px solid #21262d", padding:"16px 24px 0" }}>
+        <div style={{ maxWidth:1200, margin:"0 auto" }}>
+
+          {/* Pair selector */}
+          <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:12, flexWrap:"wrap" }}>
+            <span style={{ fontSize:11, color:"#8b949e", fontWeight:700, textTransform:"uppercase", letterSpacing:".6px" }}>
+              📈 Live Chart
+            </span>
+            {TV_PAIRS.map(p => (
+              <button key={p} onClick={() => setTvSymbol(p)} style={{
+                padding:"3px 10px", borderRadius:20, fontSize:11, fontWeight:700,
+                cursor:"pointer", border:"1px solid",
+                background: tvSymbol === p ? "rgba(88,166,255,.15)" : "transparent",
+                borderColor: tvSymbol === p ? "rgba(88,166,255,.5)" : "#30363d",
+                color: tvSymbol === p ? "#58a6ff" : "#8b949e",
+                transition:"all .15s",
+              }}>
+                {p.replace("USDT","")}
+              </button>
+            ))}
+          </div>
+
+          {/* TradingView iframe */}
+          <div style={{ borderRadius:"10px 10px 0 0", overflow:"hidden", border:"1px solid #21262d", borderBottom:"none" }}>
+            <iframe
+              key={tvSymbol}
+              src={`https://s.tradingview.com/widgetembed/?frameElementId=tv_perf&symbol=BINANCE%3A${tvSymbol}&interval=240&hidesidetoolbar=1&symboledit=0&saveimage=0&toolbarbg=0d1117&studies=RSI%40tv-basicstudies&theme=dark&style=1&timezone=Asia%2FKarachi&withdateranges=1&locale=en`}
+              style={{ width:"100%", height:420, border:"none", display:"block" }}
+              allowFullScreen
+              title={`TradingView ${tvSymbol}`}
+            />
+          </div>
+        </div>
+      </div>
 
       <div style={{ maxWidth:1200, margin:"0 auto", padding:"20px 24px 40px" }}>
 
@@ -1001,7 +1132,7 @@ const PerformancePage: React.FC = () => {
                   }} />
                   <span style={{ fontSize:11, color: engineOnline ? "#3fb950" : "#58a6ff", fontWeight:700 }}>
                     {engineOnline
-                      ? "📡 Live data from Python Engine — RSI Confluence + EMA200 + Trailing Stop"
+                      ? "📡 Live data from Python Engine — EMA Bear/Bull Pullback · RSI Confluence · Pattern Engine"
                       : "⚠ Engine offline — showing locally cached data (may be incomplete)"}
                   </span>
                 </div>
@@ -1064,38 +1195,56 @@ const PerformancePage: React.FC = () => {
                 {/* ── Hero stats row ── */}
                 <div style={{ display:"grid", gridTemplateColumns:"220px 1fr", gap:14 }}>
 
-                  {/* Big win rate card with circular gauge */}
-                  <div className="perf-card" style={{
-                    padding:"22px", textAlign:"center",
-                    background: winRateGradient(stats!.winRate),
-                    border:`1px solid ${winRateColor(stats!.winRate)}44`,
-                    boxShadow:`0 0 28px ${winRateColor(stats!.winRate)}18`,
-                    display:"flex", flexDirection:"column", alignItems:"center", gap:12,
-                  }}>
-                    <CircularProgress
-                      value={stats!.winRate} size={110} stroke={9}
-                      color={winRateColor(stats!.winRate)} label="WIN RATE"
-                    />
-                    <div>
-                      <div style={{ fontSize:13, fontWeight:700, color:winRateColor(stats!.winRate) }}>
-                        {stats!.winRate >= 65 ? "🔥 Excellent" : stats!.winRate >= 50 ? "📊 Good" : "⚠ Needs Work"}
+                  {/* Big win rate card */}
+                  {(() => {
+                    const displayWR  = stats!.winRate;
+                    const displayCol = winRateColor(displayWR);
+                    const label      = displayWR >= 60 ? "🔥 Excellent"
+                                     : displayWR >= 50 ? "📈 Profitable"
+                                     : displayWR >= 43 ? "📊 Breakeven"
+                                     : "⚠ Needs Work";
+                    return (
+                      <div className="perf-card" style={{
+                        padding:"22px", textAlign:"center",
+                        background: winRateGradient(displayWR),
+                        border:`1px solid ${displayCol}44`,
+                        boxShadow:`0 0 28px ${displayCol}18`,
+                        display:"flex", flexDirection:"column", alignItems:"center", gap:10,
+                      }}>
+                        <CircularProgress value={displayWR} size={110} stroke={9} color={displayCol} label="WIN RATE" />
+                        <div>
+                          <div style={{ fontSize:13, fontWeight:700, color:displayCol }}>{label}</div>
+                          <div style={{ fontSize:11, color:"#8b949e", marginTop:3 }}>
+                            {stats!.wins}W · {stats!.losses}L · {stats!.pending}P
+                          </div>
+                        </div>
                       </div>
-                      <div style={{ fontSize:11, color:"#8b949e", marginTop:3 }}>
-                        {stats!.wins}W · {stats!.losses}L · {stats!.pending}P
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   {/* Grid of stats */}
                   <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:10 }}>
-                    <StatCard icon="📡" label="Total Signals" value={stats!.totalSignals}
-                      sub={`${stats!.pending} pending · ${stats!.expired} expired`} />
-                    <StatCard icon="🎯" label="R:R Target"   value={`1:${stats!.avgRRTarget}`}   sub="avg planned at entry"  />
-                    <StatCard icon="💰" label="R:R Achieved" value={`1:${stats!.avgRRAchieved}`} sub="avg with trailing stop" color="#3fb950" />
-                    <StatCard icon="⚡" label="Profit Factor" value={stats!.profitFactor}
+                    <StatCard icon="🎯" label="Total Signals"
+                      value={String(stats!.totalSignals)}
+                      sub={`${stats!.pending} pending`}
+                      color="#58a6ff" />
+                    <StatCard icon="💰" label="Avg Win R"
+                      value={`+${stats!.avgRRAchieved}R`}
+                      sub="avg R per winning trade" color="#3fb950" />
+                    <StatCard icon="📉" label="Avg Loss R"
+                      value={`${stats!.avgRRLoss ?? "-1.0"}R`}
+                      sub="avg R per losing trade"
+                      color={(stats!.avgRRLoss ?? -1) > -0.8 ? "#d29922" : "#f85149"} />
+                    <StatCard icon="⚡" label="Profit Factor"
+                      value={stats!.profitFactor}
                       sub="total wins ÷ losses (R)"
                       color={stats!.profitFactor >= 1.5 ? "#3fb950" : stats!.profitFactor >= 1 ? "#d29922" : "#f85149"}
                       gradient={stats!.profitFactor >= 1.5 ? "linear-gradient(135deg,#0a1f0d,#0d2615)" : undefined} />
+                    <StatCard icon="📊" label="Net R"
+                      value={`${(stats!.netR ?? 0) >= 0 ? "+" : ""}${stats!.netR ?? 0}R`}
+                      sub="cumulative R"
+                      color={(stats!.netR ?? 0) >= 0 ? "#3fb950" : "#f85149"}
+                      gradient={(stats!.netR ?? 0) >= 0 ? "linear-gradient(135deg,#0a1f0d,#0d2615)" : undefined} />
                     <StatCard icon="🧠" label="Avg Confidence" value={`${stats!.avgConfidence}%`} sub="signal quality score" />
                     <div className="perf-card" style={{ padding:"16px 18px" }}>
                       <div style={{ fontSize:11, color:"#8b949e", textTransform:"uppercase", letterSpacing:".7px", marginBottom:10 }}>
@@ -1111,22 +1260,30 @@ const PerformancePage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* ── Status breakdown pills ── */}
+                {/* ── Status pills ── */}
                 <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:10 }}>
                   {[
-                    { label:"Wins",    value:stats!.wins,    icon:"✅", col:"#3fb950", bg:"rgba(63,185,80,.08)",  border:"rgba(63,185,80,.2)"  },
-                    { label:"Losses",  value:stats!.losses,  icon:"❌", col:"#f85149", bg:"rgba(248,81,73,.08)", border:"rgba(248,81,73,.2)"  },
-                    { label:"Pending", value:stats!.pending, icon:"⏳", col:"#58a6ff", bg:"rgba(88,166,255,.07)",border:"rgba(88,166,255,.2)" },
-                    { label:"Expired", value:stats!.expired, icon:"💤", col:"#8b949e", bg:"rgba(72,79,88,.12)",  border:"rgba(72,79,88,.3)"   },
-                  ].map(({ label, value, icon, col, bg, border }) => (
+                    { label:"Wins",    value: String(stats!.wins),
+                      icon:"✅", col:"#3fb950", bg:"rgba(63,185,80,.08)",  border:"rgba(63,185,80,.2)",
+                      sub: undefined },
+                    { label:"Losses",  value: String(stats!.losses),
+                      icon:"❌", col:"#f85149", bg:"rgba(248,81,73,.08)",  border:"rgba(248,81,73,.2)",
+                      sub: undefined },
+                    { label:"Pending",           value: String(stats!.pending),
+                      icon:"⏳", col:"#58a6ff", bg:"rgba(88,166,255,.07)", border:"rgba(88,166,255,.2)",
+                      sub: undefined },
+                    { label:"~1/day expected",   value: "~1",
+                      icon:"📅", col:"#d29922", bg:"rgba(210,153,34,.07)", border:"rgba(210,153,34,.2)",
+                      sub: "30m/4h/6h" },
+                  ].map(({ label, value, icon, col, bg, border, sub }) => (
                     <div key={label} style={{ background:bg, border:`1px solid ${border}`,
                       borderRadius:10, padding:"14px 16px", textAlign:"center" }}>
                       <div style={{ fontSize:11, marginBottom:5 }}>{icon} {label}</div>
                       <div style={{ fontSize:30, fontWeight:900, color:col, lineHeight:1 }}>{value}</div>
+                      {sub && <div style={{ fontSize:10, color:"#484f58", marginTop:4 }}>{sub}</div>}
                     </div>
                   ))}
                 </div>
-
                 {/* ── Equity curve ── */}
                 <div className="perf-card" style={{ padding:"18px 22px" }}>
                   <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:14 }}>
@@ -1248,7 +1405,7 @@ const PerformancePage: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        filtered.map((o, i) => <HistoryRow key={o.signal.id} o={o} idx={i} />)
+                        filtered.map((o, i) => <HistoryRow key={o.signal.id} o={o} idx={i} onResolved={load} />)
                       )}
                     </tbody>
                   </table>
@@ -1258,6 +1415,218 @@ const PerformancePage: React.FC = () => {
           </>
         )}
       </div>
+
+      {/* ── DEMO ACCOUNT ───────────────────────────────────────────────────── */}
+      <DemoPanel />
+
+    </div>
+  );
+};
+
+// ── Demo Account Panel ────────────────────────────────────────────────────────
+
+const DemoPanel: React.FC = () => {
+  const [demo, setDemo]       = React.useState<any>(null);
+  const [loading, setLoading] = React.useState(true);
+
+  const load = React.useCallback(async () => {
+    try {
+      const r = await fetch(`${PYTHON_ENGINE_URL}/live-account`, { signal: AbortSignal.timeout(4000) });
+      if (r.ok) setDemo(await r.json());
+    } catch {}
+    finally { setLoading(false); }
+  }, []);
+
+  React.useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
+
+  const closePos = async (symbol: string) => {
+    if (!confirm(`Close ${symbol} at market price?`)) return;
+    try {
+      await fetch(`${PYTHON_ENGINE_URL}/close-position`, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({symbol})
+      });
+      setTimeout(load, 500);
+    } catch {}
+  };
+
+  const fmtP = (n: number) => {
+    if (!n || isNaN(n)) return '—';
+    if (n >= 1000) return n.toLocaleString('en-US', {maximumFractionDigits:2});
+    if (n >= 1)    return n.toFixed(4);
+    if (n >= 0.01) return n.toFixed(5);
+    return n.toFixed(8);
+  };
+
+  const col = (n: number) => n >= 0 ? '#3fb950' : '#f85149';
+
+  if (loading) return null;
+  if (!demo?.demo_mode) return null;
+
+  const bal   = demo.balance        ?? 0;
+  const eq    = demo.equity         ?? bal;
+  const pnl   = demo.total_pnl      ?? 0;
+  const pct   = demo.total_pnl_pct  ?? 0;
+  const unr   = demo.unrealized_pnl ?? 0;
+  const stats = demo.stats          ?? {};
+  const pos   = demo.open_positions ?? [];
+  const hist  = demo.trade_history  ?? [];
+
+  return (
+    <div style={{ maxWidth:1200, margin:'0 auto', padding:'0 24px 40px' }}>
+      {/* Header */}
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between',
+                    marginBottom:16 }}>
+        <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+          <span style={{ fontSize:20 }}>💹</span>
+          <div>
+            <div style={{ fontSize:16, fontWeight:800 }}>Demo Account</div>
+            <div style={{ fontSize:11, color:'#8b949e' }}>$10 margin × 5x leverage · Real Binance prices</div>
+          </div>
+        </div>
+        <span style={{ background:'rgba(163,113,247,.15)', border:'1px solid rgba(163,113,247,.4)',
+                       color:'#a371f7', fontSize:11, fontWeight:700, padding:'3px 10px', borderRadius:12 }}>
+          🎮 DEMO MODE
+        </span>
+      </div>
+
+      {/* Account cards */}
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(5,1fr)', gap:10, marginBottom:16 }}>
+        {[
+          { label:'Starting', val:`$200.00`, color:'#e6edf3' },
+          { label:'Balance',  val:`$${bal.toFixed(2)}`, color:'#e6edf3' },
+          { label:'Equity',   val:`$${eq.toFixed(2)}`,  color: col(eq-200) },
+          { label:'Realized P&L', val:`${pnl>=0?'+':''}$${pnl.toFixed(2)} (${pct>=0?'+':''}${pct.toFixed(1)}%)`, color: col(pnl) },
+          { label:'Unrealized', val:`${unr>=0?'+':''}$${unr.toFixed(2)}`, color: col(unr) },
+        ].map(({label,val,color}) => (
+          <div key={label} style={{ background:'#161b22', border:'1px solid #30363d',
+                                     borderRadius:10, padding:'12px 14px' }}>
+            <div style={{ fontSize:10, color:'#8b949e', textTransform:'uppercase',
+                           letterSpacing:'.6px', marginBottom:6 }}>{label}</div>
+            <div style={{ fontSize:16, fontWeight:800, color, lineHeight:1 }}>{val}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Stats row */}
+      {stats.total > 0 && (
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:10, marginBottom:16 }}>
+          {[
+            { label:'Wins',     val:String(stats.wins),    color:'#3fb950' },
+            { label:'Losses',   val:String(stats.losses),  color:'#f85149' },
+            { label:'Win Rate', val:`${stats.win_rate}%`,  color: stats.win_rate>=50?'#3fb950':'#d29922' },
+            { label:'Total P&L',val:`${stats.total_pnl>=0?'+':''}$${stats.total_pnl.toFixed(2)}`, color:col(stats.total_pnl) },
+          ].map(({label,val,color}) => (
+            <div key={label} style={{ background:'#161b22', border:'1px solid #30363d',
+                                       borderRadius:8, padding:'10px 14px', textAlign:'center' }}>
+              <div style={{ fontSize:20, fontWeight:900, color, lineHeight:1 }}>{val}</div>
+              <div style={{ fontSize:9, color:'#8b949e', marginTop:4, textTransform:'uppercase', letterSpacing:'.5px' }}>{label}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Open positions */}
+      {pos.length > 0 && (
+        <div style={{ background:'#161b22', border:'1px solid #30363d', borderRadius:12,
+                       overflow:'hidden', marginBottom:16 }}>
+          <div style={{ padding:'10px 16px', borderBottom:'1px solid #21262d',
+                         fontSize:11, fontWeight:700, color:'#8b949e',
+                         textTransform:'uppercase', letterSpacing:'.7px' }}>
+            📈 Open Positions ({pos.length})
+          </div>
+          {pos.map((p: any, i: number) => {
+            const pc = p.pnl>=0?'#3fb950':'#f85149';
+            const pnlPct = p.margin ? (p.pnl/p.margin*100) : 0;
+            return (
+              <div key={i} style={{ padding:'12px 16px', borderBottom: i<pos.length-1 ? '1px solid #21262d' : 'none' }}>
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:8 }}>
+                  <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+                    <span style={{ fontSize:15, fontWeight:800 }}>{p.symbol.replace('USDT','/USDT')}</span>
+                    <span style={{ fontSize:10, fontWeight:800, padding:'2px 6px', borderRadius:4,
+                      border:`1px solid ${p.side==='SHORT'?'rgba(248,81,73,.4)':'rgba(63,185,80,.4)'}`,
+                      color: p.side==='SHORT'?'#f85149':'#3fb950',
+                      background: p.side==='SHORT'?'rgba(248,81,73,.1)':'rgba(63,185,80,.1)' }}>
+                      {p.side}
+                    </span>
+                    <span style={{ fontSize:10, color:'#8b949e' }}>{p.leverage}x · {p.timeframe} · {p.confidence}%</span>
+                  </div>
+                  <div style={{ textAlign:'right' }}>
+                    <div style={{ fontSize:16, fontWeight:900, color:pc }}>{p.pnl>=0?'+':''}${p.pnl.toFixed(4)}</div>
+                    <div style={{ fontSize:10, color:pc }}>{pnlPct>=0?'+':''}{ pnlPct.toFixed(1)}% margin</div>
+                  </div>
+                </div>
+                <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:6, marginBottom:8 }}>
+                  {[['Entry',`$${fmtP(p.entry)}`],['Mark',`$${fmtP(p.mark)}`],['Margin',`$${p.margin}`],['Notional',`$${p.notional}`]].map(([l,v])=>(
+                    <div key={l} style={{ background:'#0d1117', borderRadius:6, padding:'6px 8px',
+                                           border:'1px solid #21262d', textAlign:'center' }}>
+                      <div style={{ fontSize:9, color:'#484f58' }}>{l}</div>
+                      <div style={{ fontSize:11, fontWeight:600, color:'#e6edf3', marginTop:2 }}>{v}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:6, marginBottom:8 }}>
+                  {[['🛑 SL',fmtP(p.sl),'#f85149'],['✅ TP',fmtP(p.tp),'#3fb950'],['🎯 Trail',fmtP(p.trailAct),'#26a69a']].map(([l,v,c])=>(
+                    <div key={String(l)} style={{ borderRadius:6, padding:'7px 10px',
+                      border:`1px solid ${String(c)}44`,
+                      background:`${String(c)}11`, textAlign:'center' }}>
+                      <div style={{ fontSize:9, fontWeight:700, color:String(c) }}>{l}</div>
+                      <div style={{ fontSize:12, fontWeight:800, color:String(c), marginTop:2 }}>${v}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:6 }}>
+                  <span style={{ fontSize:10, color: p.trail_active?'#3fb950':'#26a69a', fontWeight:600 }}>
+                    {p.trail_active ? '🎯 Trailing active' : '🛡️ Auto SL/TP active'}
+                  </span>
+                </div>
+                <button onClick={() => closePos(p.symbol)}
+                  style={{ width:'100%', padding:'6px', background:'rgba(248,81,73,.1)',
+                    border:'1px solid rgba(248,81,73,.3)', borderRadius:6,
+                    color:'#f85149', fontSize:11, fontWeight:700, cursor:'pointer' }}>
+                  Close at Market
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Trade history */}
+      {hist.length > 0 && (
+        <div style={{ background:'#161b22', border:'1px solid #30363d', borderRadius:12, overflow:'hidden' }}>
+          <div style={{ padding:'10px 16px', borderBottom:'1px solid #21262d',
+                         fontSize:11, fontWeight:700, color:'#8b949e',
+                         textTransform:'uppercase', letterSpacing:'.7px', display:'flex',
+                         justifyContent:'space-between' }}>
+            <span>📋 Closed Trades</span>
+            <span style={{ color:'#484f58' }}>{hist.length} trades</span>
+          </div>
+          <div style={{ padding:'0 16px' }}>
+            {hist.slice(0,15).map((t: any, i: number) => {
+              const tc = t.pnl>=0?'#3fb950':'#f85149';
+              return (
+                <div key={i} style={{ display:'flex', alignItems:'center', gap:8,
+                                       padding:'8px 0', borderBottom: i<Math.min(hist.length,15)-1 ? '1px solid #21262d' : 'none' }}>
+                  <span style={{ fontSize:13 }}>{t.result==='WIN'?'✅':'🔴'}</span>
+                  <span style={{ fontSize:12, fontWeight:700, color:'#e6edf3', width:60 }}>{(t.symbol||'').replace('USDT','')}</span>
+                  <span style={{ fontSize:10, color:'#8b949e', width:20 }}>{t.side==='SHORT'?'S':'L'}</span>
+                  <span style={{ fontSize:10, color:'#484f58', width:24 }}>{t.timeframe}</span>
+                  <span style={{ fontSize:11, color:'#8b949e', flex:1 }}>${fmtP(t.entry||0)}</span>
+                  <span style={{ fontSize:10, color:'#30363d' }}>→</span>
+                  <span style={{ fontSize:11, color:'#e6edf3', flex:1 }}>${fmtP(t.exit||0)}</span>
+                  <span style={{ fontSize:12, fontWeight:800, width:70, textAlign:'right', color:tc }}>
+                    {t.pnl>=0?'+':''}${(t.pnl||0).toFixed(3)}
+                  </span>
+                  <span style={{ fontSize:10, width:48, textAlign:'right', color:tc }}>
+                    {t.pnl_pct != null ? `${t.pnl_pct>=0?'+':''}${t.pnl_pct.toFixed(1)}%` : ''}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
