@@ -17,6 +17,8 @@ const staticPages = [
   'strategy.html',
   'binance-futures.html',
   'how-it-works.html',
+  'why-most-traders-lose.html',
+  'bitcoin-crash-november-2026.html',
   'sitemap.xml',
   'robots.txt',
 ];

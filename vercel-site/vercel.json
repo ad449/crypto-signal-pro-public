@@ -10,6 +10,8 @@
     { "src": "/strategy.html",      "dest": "/strategy.html"      },
     { "src": "/binance-futures.html","dest": "/binance-futures.html"},
     { "src": "/how-it-works.html",  "dest": "/how-it-works.html"  },
+    { "src": "/bitcoin-crash-november-2026.html","dest": "/bitcoin-crash-november-2026.html"},
+    { "src": "/why-most-traders-lose.html","dest": "/why-most-traders-lose.html"},
     { "src": "/(.*)",               "dest": "/index.html"         }
   ],
   "headers": [

@@ -84,6 +84,7 @@
     <a class="nl" href="/binance-futures.html">Binance Futures</a>
     <a class="nl on" href="/how-it-works.html">How It Works</a>
     <a class="nl" href="/about.html">About</a>
+    <a class="nl" href="/bitcoin-crash-november-2026.html">BTC Crash</a>
     <a class="nl" href="/" style="border-color:rgba(88,166,255,.4);color:var(--accent)">Live →</a>
   </div>
 </nav>
@@ -139,8 +140,8 @@
     <div class="pstep">
       <div class="pnum">6</div>
       <div class="pbody">
-        <h3>Delivery — database, extension, web</h3>
-        <p>Approved signals save to SQLite with entry, SL, TP, confidence, tier, and all indicator values. The browser extension polls <code>/signals</code> every 5 seconds. The website connects via ngrok tunnel. Desktop notification fires immediately on signal detection.</p>
+        <h3>Delivery — database, website, alerts</h3>
+        <p>Approved signals save to SQLite with entry, SL, TP, confidence, tier, and all indicator values. The website updates every 5 seconds showing live signals. Desktop notification fires immediately on signal detection.</p>
       </div>
     </div>
   </div>
@@ -237,25 +238,20 @@
   <p><strong>15m EMA crossover (EMA9 × EMA21):</strong> 28.6% win rate across 1,128 signals. Even with volume and trend filters it stayed around 27-29%. Too much noise at that timeframe — by the time the cross is confirmed, the move is already 60% done.</p>
   <p><strong>RSI divergence on 15m:</strong> Only 27 signals in 52 days. SHORT-only showed 57% WR with +5R, but 7 signals is not statistically meaningful. LONG divergence was 5% WR — a disaster. Not added.</p>
   <p><strong>Breakdown continuation SHORT:</strong> Designed for crash markets. Best result was 36% WR. The problem: breakdown candles in a crash reverse violently. By the time all gates pass, the move has already happened.</p>
-  <p>All three backtest files are in the GitHub repo if you want to look at the analysis in detail.</p>
 
   <hr/>
 
-  <h2>Open source — <mark>run it yourself</mark></h2>
-  <p>The entire engine is on GitHub. You can clone it and run it locally on any Linux machine. No Binance API keys needed — it only uses public endpoints.</p>
-  <div class="code-block">git clone https://github.com/ad449/crypto-signal-pro.git
-cd crypto-signal-pro
-bash python-engine/install.sh</div>
-  <p>The install script handles Python deps, TA-Lib compilation, Node packages, extension build, and systemd service setup. After it runs, the engine starts automatically and survives reboots. Full instructions in the <a href="https://github.com/ad449/crypto-signal-pro" target="_blank" rel="noopener">README on GitHub →</a></p>
+  <h2>Want to use this strategy <mark>automatically?</mark></h2>
+  <p>Instead of checking 350+ pairs manually every 4 hours, the signal engine does it for you — 24/7, across all timeframes. When a setup fires, you get an alert instantly. <a href="/">See live signals →</a></p>
 
 </div>
 
 <footer>
   <div class="foot-links">
     <a href="/">Home</a><a href="/signals.html">Signals</a><a href="/strategy.html">Strategy</a>
-    <a href="/binance-futures.html">Binance Futures</a><a href="/how-it-works.html">How It Works</a><a href="/about.html">About</a>
+    <a href="/binance-futures.html">Binance Futures</a><a href="/how-it-works.html">How It Works</a><a href="/bitcoin-crash-november-2026.html">BTC Crash 2026</a><a href="/about.html">About</a>
   </div>
-  <div>Crypto Signal Pro · Built by <strong>AD Veeha</strong> · Pakistan 🇵🇰 · <a href="https://github.com/ad449/crypto-signal-pro" target="_blank" rel="noopener">GitHub</a></div>
+  <div>Crypto Signal Pro · Built by <strong>AD Veeha</strong> · Pakistan 🇵🇰</div>
   <div style="margin-top:6px;opacity:.6">Not financial advice. Past performance doesn't guarantee future results.</div>
 </footer>
 </body>
