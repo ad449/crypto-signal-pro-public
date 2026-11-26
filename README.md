@@ -1,12 +1,13 @@
 # Crypto Signal Pro
 
 AI-powered crypto futures signal engine + Firefox browser extension.
-Scans 350+ USDT pairs on Binance across 4 timeframes, scores signals with a
+Scans 340+ USDT pairs on Binance across 4 timeframes, scores signals with a
 Random Forest ML model, and delivers them in a real-time popup and a live
 Vercel landing page.
 
 **Live site:** https://crypto-trading-signals-eta.vercel.app  
-**Extension:** Firefox only (self-hosted XPI)
+**Extension:** Firefox only (self-hosted XPI, v1.3.1)  
+**Engine:** FastAPI Python server on `localhost:8732`
 
 ---
 
@@ -14,342 +15,241 @@ Vercel landing page.
 
 ```
 crypto-signal-pro/
-├── python-engine/        # Signal engine — FastAPI server on port 8732
-│   ├── main.py           # Entry point, WebSocket, all strategy dispatch
-│   ├── db.py             # SQLite helpers (signals.db created at runtime)
-│   ├── ml_scorer.py      # Random Forest ML scorer (trains from signals.db)
-│   ├── pattern_engine.py # Chart pattern detection (H&S, flags, triangles …)
-│   ├── trail_engine.py   # Trailing stop manager
-│   ├── demo_trader.py    # $200 paper account with real prices
-│   ├── guard.py          # Position guard (SL/TP watcher)
-│   ├── trader.py         # Binance live trading stubs (disabled)
+├── python-engine/                      # Signal engine — FastAPI on port 8732
+│   ├── main.py                         # Entry point, WebSocket, strategy dispatch, all API endpoints
+│   ├── db.py                           # SQLite helpers — signals.db + candle_cache
+│   ├── ml_scorer.py                    # GradientBoosting + RF ensemble (trains from signals.db)
+│   ├── market_classifier.py            # 5-regime market classifier (TRENDING_BULL → TRENDING_BEAR)
+│   ├── pattern_engine.py               # Chart patterns (H&S, flags, triangles, wedges)
+│   ├── trail_engine.py                 # Trailing stop manager
+│   ├── demo_trader.py                  # $200 paper account with real Binance prices
+│   ├── buffer_poster.py                # Daily social media poster (Facebook + Instagram via Buffer)
+│   ├── guard.py                        # Position guard (SL/TP watcher)
+│   ├── trader.py                       # Binance live trading (paper_mode=true by default)
 │   ├── strategy_rsi_confluence.py      # RSI Confluence (4h/6h)
 │   ├── strategy_ema_pullback.py        # EMA Bull Pullback (4h/6h)
 │   ├── strategy_ema_pullback_bear.py   # EMA Bear Pullback (4h/6h)
 │   ├── strategy_candle_reversal.py     # Candle Reversal LONG (4h/6h)
 │   ├── strategy_30m.py                 # 30m EMA Pullback (both directions)
+│   ├── bot_config.json                 # Telegram bot token, Binance API keys, risk settings
 │   ├── requirements.txt
-│   ├── install.sh                      # One-command Linux setup
-│   ├── crypto-signal-engine.service    # systemd unit
-│   └── bot_config.json                 # Pair/timeframe config
+│   └── signals.db                      # SQLite DB (auto-created, holds signals + candle cache)
 │
-├── src/                  # Firefox extension (TypeScript + React)
-│   ├── popup/            # Main popup UI
-│   │   ├── App.tsx
-│   │   ├── components/
-│   │   │   ├── SignalList.tsx
-│   │   │   ├── SignalCard.tsx
-│   │   │   ├── PerformancePage.tsx  # Full-tab performance dashboard
-│   │   │   ├── TradingPanel.tsx     # Demo account panel
-│   │   │   ├── ChartView.tsx        # lightweight-charts per-signal chart
-│   │   │   └── SettingsPanel.tsx
-│   │   └── performance.tsx
-│   ├── background/       # Service worker
-│   ├── workers/          # Signal web worker
-│   ├── shared/types.ts   # Shared TypeScript types
-│   └── manifest.json
+├── src/                                # Firefox extension source (TypeScript + React)
+│   ├── popup/
+│   │   ├── App.tsx                     # Main popup (signals view, chart view, settings)
+│   │   └── components/
+│   │       ├── SignalCard.tsx           # Individual signal card with live price tracking
+│   │       ├── SignalList.tsx           # Signal list + NearSignals "pairs to watch" widget
+│   │       ├── PerformancePage.tsx      # Full performance dashboard + Market Intelligence widget
+│   │       ├── ChartView.tsx            # TradingView chart with signal overlay
+│   │       ├── TradingPanel.tsx         # Demo trading panel
+│   │       └── SettingsPanel.tsx        # Settings (API keys, timeframes, confidence threshold)
+│   ├── background/
+│   │   ├── index.ts                    # Background service worker
+│   │   └── binanceApi.ts               # Binance REST API helpers
+│   ├── shared/types.ts                 # Shared TypeScript types (Signal, MarketPulse, etc.)
+│   └── manifest.json                   # Firefox extension manifest v2
 │
-├── vercel-site/          # Static landing page (deployed to Vercel)
-│   ├── index.html        # TradingView chart + live signals + news feed
-│   ├── about.html        # Developer portfolio page
-│   ├── build.js          # Injects ENGINE_URL env var at deploy time
-│   ├── vercel.json
-│   ├── sitemap.xml
-│   └── robots.txt
-│
-├── update-server/        # Self-hosted XPI update server (Node.js)
-│   ├── server.js
-│   └── updates.json
+├── vercel-site/                        # Public landing page (deployed to Vercel)
+│   ├── index.html / signals.html / strategy.html / about.html …
+│   ├── build.js                        # Build script (injects ENGINE_URL, copies static files)
+│   └── vercel.json                     # Vercel deployment config
 │
 ├── scripts/
-│   ├── release.sh        # Build + package XPI
-│   └── launch-firefox.sh
+│   ├── release.sh                      # One-command build + package + install XPI
+│   └── go_live.sh                      # YouTube live stream launcher
 │
-├── reconnect.sh          # Run after reboot to reconnect tunnel + redeploy
-├── RECONNECT.md          # Manual reconnect steps
-├── webpack.config.js
-├── tsconfig.json
-├── babel.config.js
-└── package.json
-```
-
----
-
-## How It Works
-
-### Signal Flow
-```
-Binance WebSocket (350+ pairs × 4 TFs)
-        ↓
-  Candle closes → run_analysis()
-        ↓
-  6 Strategies run in parallel:
-    • RSI Confluence (4h/6h)
-    • EMA Bear Pullback (4h/6h)
-    • EMA Bull Pullback (4h/6h — bull mode only)
-    • Candle Reversal LONG (4h/6h)
-    • 30m EMA Pullback (both directions)
-    • Chart Pattern Engine (all TFs)
-        ↓
-  ML Scorer (Random Forest, trained on live outcomes)
-  → Blocks signals with score < 0.60
-        ↓
-  Saved to signals.db → served via REST API
-        ↓
-  Extension polls /signals every 5s → popup alert
-  Vercel site polls via ngrok tunnel → live web feed
-```
-
-### Strategies & Live Results
-| Strategy | WR | Net R | TF |
-|---|---|---|---|
-| EMA Bear Pullback | 65.5% | +12R | 4h/6h |
-| EMA Bull Pullback | 66.7% | +8R | 4h/6h |
-| Candle Reversal | 63.6% | +6R | 4h/6h |
-| 30m EMA Pullback | 69.6% (backtest) | +8.5R | 30m |
-| Pattern Engine | varies | — | all TFs |
-
-### BTC Regime Detection
-The engine fetches BTC daily + 4h candles every 2 hours and checks 5 gates:
-1. BTC > Daily EMA20 × 1.015
-2. BTC > Daily EMA50
-3. BTC > 4H EMA20 × 1.015
-4. BTC > 4H EMA50
-5. Daily EMA200 slope ≥ −0.3%
-
-All 5 → **BULL mode** (LONG signals enabled)  
-Any fail → **BEAR mode** (SHORT signals only)
-
----
-
-## Quick Start — Single Command
-
-### Prerequisites
-- Linux (Debian/Ubuntu/Kali)
-- Python 3.10+
-- Node.js 18+
-- Firefox
-
-### 1. Clone
-```bash
-git clone https://github.com/ad449/crypto-signal-pro.git
-cd crypto-signal-pro
-```
-
-### 2. Install Everything (single command)
-```bash
-bash python-engine/install.sh
-```
-
-This script:
-- Installs Python deps (`pip install -r requirements.txt`)
-- Installs TA-Lib (builds from source if needed)
-- Installs Node deps (`npm install`)
-- Builds the extension (`npm run build`)
-- Installs the engine as a systemd service
-- Starts the engine
-
-If you prefer manual steps, see below.
-
-### 3. Manual Setup
-
-**Python engine:**
-```bash
-cd python-engine
-
-# Install TA-Lib (required)
-sudo apt-get install -y libta-lib-dev || (
-    wget http://prdownloads.sourceforge.net/ta-lib/ta-lib-0.4.0-src.tar.gz
-    tar -xzf ta-lib-0.4.0-src.tar.gz && cd ta-lib
-    ./configure --prefix=/usr && make && sudo make install
-)
-
-pip install -r requirements.txt
-python3 main.py          # starts on port 8732
-```
-
-**Firefox extension:**
-```bash
-npm install
-npm run build            # outputs to dist/
-cd dist && zip -r ../crypto-signal-pro.xpi .
-```
-
-Install in Firefox:
-- Go to `about:addons` → ⚙️ → **Install Add-on From File**
-- Select `crypto-signal-pro.xpi`
-
-Or load temporarily (dev mode):
-- Go to `about:debugging#/runtime/this-firefox`
-- Click **Load Temporary Add-on** → select `dist/manifest.json`
-
-### 4. Verify Engine is Running
-```bash
-curl http://localhost:8732/health
-# → {"status":"ok","pairs_monitored":350,"bootstrapping":false,...}
-```
-
----
-
-## Auto-Start on Boot (systemd)
-
-```bash
-# Install engine service
-sudo cp python-engine/crypto-signal-engine.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable crypto-signal-engine.service
-sudo systemctl start crypto-signal-engine.service
-
-# Check status
-sudo systemctl status crypto-signal-engine.service
-```
-
----
-
-## Vercel Landing Page
-
-The landing page at `vercel-site/` connects to the engine via an ngrok tunnel.
-
-### Deploy your own:
-```bash
-# Install Vercel CLI
-npm install -g vercel
-
-# Set your ngrok tunnel URL as an environment variable
-cd vercel-site
-vercel env add ENGINE_URL production
-# paste: https://your-tunnel.ngrok-free.app
-
-# Deploy
-vercel --prod --yes
-```
-
-### Connect engine to Vercel (after every reboot):
-```bash
-# Start ngrok tunnel (requires free ngrok account + auth token)
-~/.local/bin/ngrok config add-authtoken YOUR_TOKEN
-nohup ~/.local/bin/ngrok http 8732 --log stdout > /tmp/ngrok.log 2>&1 &
-
-# Get new URL and redeploy
-NEW_URL=$(curl -s http://localhost:4040/api/tunnels | \
-  python3 -c "import sys,json; print(json.load(sys.stdin)['tunnels'][0]['public_url'])")
-
-cd vercel-site
-vercel env rm ENGINE_URL production --yes
-printf "%s" "$NEW_URL" | vercel env add ENGINE_URL production
-vercel --prod --yes
-```
-
-Or just run the included helper script:
-```bash
-bash reconnect.sh
+├── update-server/releases/             # XPI release history
+├── package.json                        # npm (webpack build)
+└── tsconfig.json
 ```
 
 ---
 
 ## Engine API Endpoints
 
-| Endpoint | Method | Description |
-|---|---|---|
-| `/health` | GET | Engine status, pairs count, BTC regime |
-| `/signals` | GET | Active signals (pending/recent) |
-| `/performance` | GET | Win rate, profit factor, net R |
-| `/live-account` | GET | Demo account snapshot |
-| `/auto-trade` | POST | Open a demo position |
-| `/close-position` | POST | Close a demo position |
-| `/reset-demo` | POST | Reset demo account to $200 |
-| `/ml-stats` | GET | ML model stats |
-| `/guard-status` | GET | Open positions status |
+| Endpoint | Description |
+|---|---|
+| `GET /health` | Engine status, pairs, candle count, BTC trend |
+| `GET /signals` | Active PENDING signals |
+| `GET /performance` | Win rate, profit factor, signal history |
+| `GET /market` | Current market regime (5-class classifier) |
+| `GET /near-signals` | Top 5 pairs closest to triggering a signal |
+| `GET /ml-stats` | ML model training status |
+| `GET /live-account` | Demo trading account snapshot |
+| `GET /rsi-heatmap` | RSI heatmap across all pairs |
+| `GET /dashboard` | Web dashboard HTML |
 
 ---
 
-## Configuration
+## Fresh Install — New Machine
 
-**`python-engine/bot_config.json`** — main config:
+### 1. Prerequisites
+
+```bash
+# Python 3.10+
+sudo apt install python3 python3-pip
+
+# TA-Lib C library (required by talib)
+sudo apt install libta-lib-dev
+# OR build from source:
+wget http://prdownloads.sourceforge.net/ta-lib/ta-lib-0.4.0-src.tar.gz
+tar -xzf ta-lib-0.4.0-src.tar.gz && cd ta-lib
+./configure --prefix=/usr && make && sudo make install
+
+# Node.js 18+
+curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
+sudo apt install nodejs
+```
+
+### 2. Clone and install
+
+```bash
+git clone https://github.com/ad449/crypto-signal-pro.git
+cd crypto-signal-pro
+
+# Python engine dependencies
+cd python-engine
+pip3 install -r requirements.txt
+
+# Extension dependencies
+cd ..
+npm install
+```
+
+### 3. Configure
+
+Edit `python-engine/bot_config.json`:
+
 ```json
 {
-  "min_confidence": 70,
-  "ml_threshold": 0.60,
-  "trail_activate_r": 1.8,
-  "trail_distance_r": 0.5
+  "telegram": {
+    "token": "YOUR_TELEGRAM_BOT_TOKEN",
+    "chat_id": "YOUR_CHAT_ID",
+    "enabled": true
+  },
+  "binance": {
+    "api_key": "YOUR_API_KEY",
+    "api_secret": "YOUR_API_SECRET",
+    "testnet": false
+  },
+  "plan": {
+    "capital": 65.0,
+    "risk_pct": 0.02,
+    "leverage": 5
+  },
+  "paper_mode": true
 }
 ```
 
-**BTC regime margin** — in `main.py` line ~215:
-```python
-_BTC_MARGIN = 0.015   # 1.5% above EMA = bullish gate
-```
-
-**ML thresholds per TF** — in `main.py`:
-```python
-ML_THRESH = {'4h': 0.60, '6h': 0.60, '30m': 0.57}
-```
-
----
-
-## Project Structure Notes
-
-- **No Binance API keys needed** — the engine uses public WebSocket/REST only. All signals are based on public OHLCV data.
-- **Demo trading** — the `demo_trader.py` paper account uses real Binance prices for P&L but never places real orders.
-- **Live trading** — `trader.py` exists as a stub for future Binance integration but is commented out everywhere.
-- **ML model** — `ml_model.pkl` is generated at runtime from `signals.db` after enough live signals accumulate (minimum ~50). It is not committed to git.
-- **signals.db** — SQLite database created at runtime. Not committed to git.
-
----
-
-## Requirements
-
-**Python:**
-```
-fastapi>=0.110
-uvicorn>=0.29
-aiohttp>=3.9
-numpy>=1.26
-pandas>=2.2
-ta-lib (system library + Python wrapper)
-scikit-learn>=1.4
-websockets>=12
-```
-
-**Node:**
-```
-node >= 18
-webpack 5
-typescript 5
-react 18
-lightweight-charts 4
-webextension-polyfill
-```
-
----
-
-## After a System Reboot
-
-The engine auto-starts via systemd. The ngrok tunnel URL changes on every reboot.
-Run the reconnect script to update Vercel with the new tunnel URL:
+### 4. Start the engine
 
 ```bash
+# Option A — run directly
+cd python-engine
+python3 main.py
+
+# Option B — systemd service (auto-start on boot)
+sudo cp python-engine/crypto-signal-engine.service /etc/systemd/system/
+sudo systemctl enable --now crypto-signal-engine
+```
+
+Engine starts on `http://localhost:8732`. Bootstraps candle data from Binance (~1-2 min on first run, instant on restart thanks to `candle_cache` in SQLite).
+
+### 5. Build and install the Firefox extension
+
+```bash
+npm run build
+cd dist
+zip -r ../crypto-signal-pro.xpi . -x "*.map"
+```
+
+Then in Firefox:
+- Go to `about:debugging` → **This Firefox** → **Load Temporary Add-on**
+- Select `dist/manifest.json`
+
+OR install the XPI permanently:
+- `about:addons` → ⚙️ gear icon → **Install Add-on From File** → select the `.xpi`
+
+### 6. Deploy the website (optional)
+
+```bash
+npm install -g vercel
+cd vercel-site
+vercel --prod
+```
+
+Set `ENGINE_URL` environment variable in Vercel dashboard to your ngrok tunnel URL.
+
+---
+
+## Daily Operation
+
+```bash
+# Check engine status
+curl http://localhost:8732/health
+
+# View near-signal pairs
+curl http://localhost:8732/near-signals | python3 -m json.tool
+
+# Post to social media manually
+cd python-engine && python3 buffer_poster.py
+
+# Reconnect ngrok after reboot
 bash reconnect.sh
 ```
 
-This does everything automatically:
-1. Checks engine is running (starts if not)
-2. Starts fresh ngrok tunnel
-3. Updates `ENGINE_URL` on Vercel
-4. Redeploys the site
-5. Verifies connection
+---
+
+## Strategies
+
+| Strategy | Timeframes | Direction | Min Confidence |
+|---|---|---|---|
+| RSI Confluence | 4h, 6h | LONG + SHORT | 70% |
+| EMA Bull Pullback | 4h, 6h | LONG only | 70% |
+| EMA Bear Pullback | 4h, 6h | SHORT only | 70% |
+| Candle Reversal | 4h, 6h | LONG | 70% |
+| 30m EMA Pullback | 30m | LONG + SHORT | 70% |
+| Pattern Engine | 4h, 6h | LONG + SHORT | 65% |
+
+All signals pass through an ML scorer (GradientBoosting + Random Forest ensemble) before firing. ML threshold: 0.60.
 
 ---
 
-## Credits
+## Smart Candle Cache
 
-Built by **AD Veeha** (Allah Ditta) — Pakistan  
-GitHub: https://github.com/adveeha  
-Email: adiita448@gmail.com  
+On first run the engine fetches ~683K candles from Binance REST API (takes ~2 min).
+On every subsequent restart it loads from SQLite `candle_cache` table (takes ~2 seconds), then gap-fills only the missing candles. Works correctly after any offline period — even 10+ days.
 
 ---
 
-## Disclaimer
+## Market Intelligence
 
-Not financial advice. This tool is for educational and research purposes only.
-Past performance does not guarantee future results. Trade responsibly.
+The `/market` endpoint returns a 5-class regime:
+
+| Regime | Signal Bias | Meaning |
+|---|---|---|
+| `TRENDING_BULL` | LONG | Strong uptrend — EMA Pullback LONGs active |
+| `RECOVERING` | LONG | Rising from downtrend — cautious longs |
+| `RANGING` | NEUTRAL | No clear trend — reduce size |
+| `WEAKENING` | NEUTRAL | Bull losing structure — tighten stops |
+| `TRENDING_BEAR` | SHORT | Strong downtrend — fade bounces to EMA |
+
+---
+
+## Stack
+
+- **Engine:** Python 3, FastAPI, TA-Lib, NumPy, scikit-learn, aiohttp, websockets
+- **Extension:** TypeScript, React, Webpack, webextension-polyfill
+- **Website:** Vanilla HTML/CSS/JS, deployed on Vercel
+- **DB:** SQLite (via Python `sqlite3`)
+- **Social:** Buffer API (GraphQL) — posts to Facebook + Instagram daily at 9AM PKT
+- **Charts:** TradingView embedded widget
+
+---
+
+## Author
+
+**AD Veeha** · Pakistan  
+Site: https://crypto-trading-signals-eta.vercel.app

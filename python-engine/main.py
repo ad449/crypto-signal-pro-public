@@ -320,6 +320,229 @@ def health():
         "timestamp":        int(time.time() * 1000),
     }
 
+@app.get("/market")
+def market_pulse():
+    """
+    Current market regime — computed by market_classifier.py.
+    Returns regime, confidence, signal bias, key indicators, and plain-English meaning.
+    Cached for 30 minutes; invalidated automatically when BTC trend updates.
+    """
+    from market_classifier import classify_market
+    return classify_market(_btc_trend_cache, candle_store)
+
+
+@app.get("/near-signals")
+def near_signals(limit: int = 5):
+    """
+    Returns the top N pairs closest to triggering a signal right now.
+
+    For each pair × timeframe in the candle store, scores how close it is
+    to meeting the entry gates:
+      • Price distance from EMA21 (the key resistance/support level)
+      • RSI proximity to the bounce zone (42-58)
+      • EMA slope starting to decline (SHORT) or flatten (early LONG)
+      • ADX showing trend strength
+
+    Returns a ranked list — most ready first — so users know which pairs
+    to watch even when no signal has officially fired yet.
+    """
+    import numpy as np
+
+    results = []
+    bearish = not _btc_trend_cache.get('bullish', True)
+    checked = 0
+
+    # Only scan 4h and 6h — same TFs the strategies fire on
+    SCAN_TFS = {'4h', '6h'}
+
+    for key, candles in candle_store.items():
+        if len(candles) < 60:
+            continue
+
+        try:
+            pair, tf = key.rsplit('_', 1)
+        except ValueError:
+            continue
+
+        if tf not in SCAN_TFS:
+            continue
+
+        # Skip stablecoins and low-interest pairs
+        if any(s in pair for s in ['BUSD', 'USDC', 'TUSD', 'DAI', 'USD1', 'FDUSD', 'PYUSD']):
+            continue
+
+        checked += 1
+
+        try:
+            closes = np.array([c['close'] for c in candles], dtype=np.float64)
+            highs  = np.array([c['high']  for c in candles], dtype=np.float64)
+            lows   = np.array([c['low']   for c in candles], dtype=np.float64)
+
+            e21_arr = talib.EMA(closes, 21)
+            e50_arr = talib.EMA(closes, 50)
+            e20_arr = talib.EMA(closes, 20)
+            rsi_arr = talib.RSI(closes, 14)
+            adx_arr = talib.ADX(highs, lows, closes, 14)
+            _, _, macd_hist = talib.MACD(closes, 12, 26, 9)
+
+            i = len(candles) - 1
+            if any(np.isnan(v) for v in [e21_arr[i], e50_arr[i], rsi_arr[i], adx_arr[i]]):
+                continue
+
+            price   = float(closes[i])
+            e21     = float(e21_arr[i])
+            e50     = float(e50_arr[i])
+            cur_rsi = float(rsi_arr[i])
+            cur_adx = float(adx_arr[i])
+            mh      = float(macd_hist[i]) if not np.isnan(macd_hist[i]) else 0.0
+
+            # EMA20 slope over last 5 candles
+            slope = 0.0
+            if i >= 5 and not np.isnan(e20_arr[i-5]) and e20_arr[i-5] > 0:
+                slope = (float(e20_arr[i]) - float(e20_arr[i-5])) / float(e20_arr[i-5]) * 100
+
+            # ── Proximity scoring (0-100, higher = closer to signal) ──────
+            score = 0
+            reasons = []
+
+            if bearish:
+                # SHORT setup proximity
+                # 1. Price near EMA21 from below (ideal: 0-3% above)
+                pct_above_e21 = (price - e21) / e21 * 100
+                if 0 <= pct_above_e21 <= 1.0:
+                    score += 40; reasons.append(f"ON EMA21 (+{pct_above_e21:.1f}%)")
+                elif 1.0 < pct_above_e21 <= 3.0:
+                    score += 25; reasons.append(f"Near EMA21 (+{pct_above_e21:.1f}%)")
+                elif -1.0 <= pct_above_e21 < 0:
+                    score += 20; reasons.append(f"Just below EMA21 ({pct_above_e21:.1f}%)")
+                elif 3.0 < pct_above_e21 <= 6.0:
+                    score += 10; reasons.append(f"Approaching EMA21 (+{pct_above_e21:.1f}%)")
+                else:
+                    score -= 10
+
+                # 2. RSI proximity to 42-58 zone
+                if 48 <= cur_rsi <= 58:
+                    score += 35; reasons.append(f"RSI {cur_rsi:.0f} in zone")
+                elif 42 <= cur_rsi < 48:
+                    score += 20; reasons.append(f"RSI {cur_rsi:.0f} entering zone")
+                elif 58 < cur_rsi <= 65:
+                    score += 15; reasons.append(f"RSI {cur_rsi:.0f} near zone")
+                elif 38 <= cur_rsi < 42:
+                    score += 5;  reasons.append(f"RSI {cur_rsi:.0f} below zone")
+                else:
+                    score -= 10
+
+                # 3. EMA slope starting to decline
+                if -2.0 <= slope <= -0.3:
+                    score += 20; reasons.append(f"EMA slope {slope:.2f}%")
+                elif -0.3 < slope <= 0:
+                    score += 8;  reasons.append(f"EMA flattening")
+
+                # 4. Price below EMA50 (trend confirmation)
+                if price < e50:
+                    score += 10; reasons.append("Below EMA50")
+
+                # 5. ADX showing trend
+                if cur_adx >= 25:
+                    score += 10; reasons.append(f"ADX {cur_adx:.0f}")
+                elif cur_adx >= 20:
+                    score += 5
+
+                # 6. MACD starting negative
+                if mh < 0:
+                    score += 5; reasons.append("MACD neg")
+
+                signal_type = 'SHORT'
+
+            else:
+                # LONG setup proximity
+                pct_below_e21 = (e21 - price) / e21 * 100
+                if 0 <= pct_below_e21 <= 1.0:
+                    score += 40; reasons.append(f"ON EMA21 (-{pct_below_e21:.1f}%)")
+                elif 1.0 < pct_below_e21 <= 3.0:
+                    score += 25; reasons.append(f"Near EMA21 (-{pct_below_e21:.1f}%)")
+                elif -1.0 <= pct_below_e21 < 0:
+                    score += 20; reasons.append(f"Just above EMA21 (+{abs(pct_below_e21):.1f}%)")
+                elif 3.0 < pct_below_e21 <= 6.0:
+                    score += 10; reasons.append(f"Approaching EMA21 (-{pct_below_e21:.1f}%)")
+                else:
+                    score -= 10
+
+                if 42 <= cur_rsi <= 52:
+                    score += 35; reasons.append(f"RSI {cur_rsi:.0f} in zone")
+                elif 35 <= cur_rsi < 42:
+                    score += 20; reasons.append(f"RSI {cur_rsi:.0f} entering zone")
+                elif 52 < cur_rsi <= 58:
+                    score += 15; reasons.append(f"RSI {cur_rsi:.0f} near zone")
+                else:
+                    score -= 10
+
+                if 0.3 <= slope <= 2.0:
+                    score += 20; reasons.append(f"EMA slope +{slope:.2f}%")
+                elif 0 < slope < 0.3:
+                    score += 8;  reasons.append("EMA flattening up")
+
+                if price > e50:
+                    score += 10; reasons.append("Above EMA50")
+
+                if cur_adx >= 25:
+                    score += 10; reasons.append(f"ADX {cur_adx:.0f}")
+                elif cur_adx >= 20:
+                    score += 5
+
+                if mh > 0:
+                    score += 5; reasons.append("MACD pos")
+
+                signal_type = 'LONG'
+
+            if score < 20:
+                continue
+
+            # Format price nicely
+            if price >= 1000:
+                price_str = f"${price:,.0f}"
+            elif price >= 1:
+                price_str = f"${price:.3f}"
+            else:
+                price_str = f"${price:.5f}"
+
+            results.append({
+                'pair':         pair,
+                'timeframe':    tf,
+                'type':         signal_type,
+                'score':        min(int(score), 100),
+                'price':        float(round(price, 8)),
+                'price_str':    price_str,
+                'rsi':          float(round(cur_rsi, 1)),
+                'adx':          float(round(cur_adx, 1)),
+                'ema21':        float(round(e21, 6)),
+                'slope':        float(round(slope, 3)),
+                'pct_to_ema21': float(round(abs((price - e21) / e21 * 100), 2)),
+                'reasons':      reasons[:3],
+            })
+
+        except Exception:
+            continue
+
+    # Sort by score descending, deduplicate by pair (keep best TF per pair)
+    results.sort(key=lambda x: x['score'], reverse=True)
+    seen_pairs: set = set()
+    deduped = []
+    for r in results:
+        if r['pair'] not in seen_pairs:
+            seen_pairs.add(r['pair'])
+            deduped.append(r)
+        if len(deduped) >= limit:
+            break
+
+    return {
+        'pairs':     deduped,
+        'mode':      'SHORT' if bearish else 'LONG',
+        'checked':   checked,
+        'timestamp': int(time.time() * 1000),
+    }
+
+
 @app.get("/signals")
 def get_signals(limit: int = 50, all: bool = False):
     """Return signals polled by extension every 5s.
@@ -754,6 +977,132 @@ async def bootstrap_data():
             await asyncio.sleep(0.1)
     log.info(f"Bootstrap complete — {len(candle_store)} streams loaded")
 
+
+async def smart_bootstrap():
+    """
+    Smart startup — loads cached candles from DB instantly, then fills only
+    the GAP since the last cached candle via REST.  Handles three cases:
+
+    Case 1 — Normal restart (seconds/minutes offline):
+        Cache is fresh → gap = 0-2 candles → REST fetch is tiny → done in <5s
+
+    Case 2 — Medium offline (hours offline):
+        Cache is stale by N hours → gap = N*candles → REST fetch of gap only
+        e.g. 8h offline on 4h TF = 2 missing candles → trivial fetch
+
+    Case 3 — Long offline (7-10+ days):
+        gap > stored_limit (e.g. >262 candles on 4h) → full re-fetch
+        Same as old bootstrap_data() but only for the stale pairs
+        e.g. 10 days on 4h = 60 candles needed — still much less than 262
+
+    Case 4 — First ever run (empty cache):
+        Falls through to full bootstrap_data() — same as before
+
+    After this returns, candle_store has ≥220 candles for all pairs → signals
+    fire on the VERY FIRST WebSocket candle close, not hours later.
+    """
+    from db import (load_candle_cache, save_candle_cache,
+                    get_cache_staleness, _TF_MAX_CANDLES)
+
+    TF_LIMITS = {'5m': 576, '15m': 900, '1h': 500, '30m': 560,
+                 '4h': 262, '6h': 248, '2h': 304, '12h': 234}
+
+    # ── Step 1: Load cache from DB into candle_store (instant — no network) ──
+    log.info("smart_bootstrap: loading candle cache from DB…")
+    cached = load_candle_cache()
+
+    if not cached:
+        # First ever run — no cache yet, fall back to full bootstrap
+        log.info("smart_bootstrap: cache empty — running full bootstrap_data()")
+        await bootstrap_data()
+        # Save result to cache for next restart
+        saved = save_candle_cache(candle_store)
+        log.info(f"smart_bootstrap: saved {saved} keys to candle_cache for next restart")
+        return
+
+    # Populate candle_store from cache
+    candle_store.update(cached)
+    log.info(f"smart_bootstrap: loaded {len(cached)} cached streams instantly ✓")
+
+    # ── Step 2: Calculate gaps — how stale is each cached stream? ─────────────
+    staleness = get_cache_staleness()
+
+    # Group tasks: full re-fetch vs gap-fill
+    full_fetch_tasks  = []   # (pair, tf, limit) — cache too stale, re-fetch all
+    gap_fill_tasks    = []   # (pair, tf, limit) — fetch only missing candles
+
+    for pair in PAIRS:
+        for tf in TIMEFRAMES:
+            key      = f"{pair}_{tf}"
+            limit    = TF_LIMITS.get(tf, 300)
+            info     = staleness.get(key)
+
+            if info is None:
+                # This pair/TF not in cache (new pair added since last run)
+                full_fetch_tasks.append((pair, tf, limit))
+            elif info['needs_full']:
+                # Gap is larger than what we store → just re-fetch full limit
+                full_fetch_tasks.append((pair, tf, limit))
+                log.debug(f"smart_bootstrap: {key} stale {info['age_secs']//3600}h → full re-fetch")
+            elif info['gap_candles'] > 2:
+                # Need a few candles to fill the gap
+                gap_fill_tasks.append((pair, tf, info['gap_candles']))
+            # else: gap ≤ 2 candles — WebSocket will fill it naturally, skip
+
+    total = len(full_fetch_tasks) + len(gap_fill_tasks)
+    log.info(
+        f"smart_bootstrap: {len(cached)} from cache | "
+        f"{len(full_fetch_tasks)} full re-fetch | "
+        f"{len(gap_fill_tasks)} gap-fill | "
+        f"{len(PAIRS)*len(TIMEFRAMES) - total} already fresh"
+    )
+
+    # ── Step 3: Fetch in parallel batches (same pattern as bootstrap_data) ────
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=30, ttl_dns_cache=300)
+    ) as session:
+
+        all_tasks = full_fetch_tasks + gap_fill_tasks
+
+        for i in range(0, len(all_tasks), 20):
+            batch  = all_tasks[i:i + 20]
+            coros  = [_fetch_raw(session, p, tf, lim) for p, tf, lim in batch]
+            results = await asyncio.gather(*coros, return_exceptions=True)
+
+            for (pair, tf, lim), new_candles in zip(batch, results):
+                if not isinstance(new_candles, list) or not new_candles:
+                    continue
+
+                key = f"{pair}_{tf}"
+
+                if (pair, tf, lim) in full_fetch_tasks:
+                    # Full re-fetch — replace entirely
+                    candle_store[key] = new_candles
+                else:
+                    # Gap-fill — merge new candles into existing cache
+                    existing = candle_store.get(key, [])
+                    existing_times = {c['time'] for c in existing}
+
+                    for c in new_candles:
+                        if c['time'] not in existing_times:
+                            existing.append(c)
+
+                    # Sort by time, keep last MAX candles
+                    existing.sort(key=lambda x: x['time'])
+                    max_keep = TF_LIMITS.get(tf, 300)
+                    candle_store[key] = existing[-max_keep:]
+
+            await asyncio.sleep(0.1)
+
+    # ── Step 4: Save updated candle_store back to cache ───────────────────────
+    saved = save_candle_cache(candle_store)
+    log.info(
+        f"smart_bootstrap: done ✓ | "
+        f"{len(candle_store)} streams ready | "
+        f"{saved} keys saved to cache"
+    )
+
+
 # ── Candle Updates ────────────────────────────────────────────────────────────
 
 def update_candle(pair: str, tf: str, candle: dict) -> bool:
@@ -883,6 +1232,12 @@ async def update_btc_trend():
             status = '🟢 BULLISH — LONG signals ENABLED' if bullish else '🔴 BEARISH — LONG signals PAUSED'
             log.info(f"[BTC TREND] Changed: {status}")
             log.info(f"[BTC TREND] {reason}")
+            # Invalidate market classifier cache so /market reflects the new regime immediately
+            try:
+                from market_classifier import invalidate_cache as _mc_invalidate
+                _mc_invalidate()
+            except Exception:
+                pass
         else:
             log.debug(f"[BTC TREND] Regime={regime} {'🟢' if bullish else '🔴'} | {reason}")
 
@@ -1324,25 +1679,83 @@ async def binance_websocket():
     Binance WebSocket — splits into multiple connections of MAX_STREAMS each.
     Binance rejects URLs with >200 streams (HTTP 414 Too Long).
     We spawn one connection per chunk and run them all concurrently.
+
+    Improvements over v1:
+      • Exponential backoff on reconnect (10s → 20s → 40s → max 120s)
+      • Longer ping_timeout (20s) — Binance sometimes slow to pong
+      • Missed-candle recovery via REST on reconnect — fetches last 3 candles
+        to fill any gap caused by the outage
+      • Per-chunk failure counter logged for visibility
     """
     import websockets
 
     MAX_STREAMS = 180   # stay well under Binance's 200-stream limit per connection
 
+    async def _fetch_missed_candles(session, pair: str, tf: str):
+        """Fetch last 3 candles via REST to fill any gap from WS outage."""
+        try:
+            url = f"{BINANCE_REST}/klines?symbol={pair}&interval={TF_TO_BINANCE[tf]}&limit=3"
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=6)) as r:
+                if r.status != 200:
+                    return
+                data = await r.json()
+            for c in data:
+                candle = {
+                    'time':   int(c[0]) // 1000,
+                    'open':   float(c[1]),
+                    'high':   float(c[2]),
+                    'low':    float(c[3]),
+                    'close':  float(c[4]),
+                    'volume': float(c[5]),
+                }
+                is_new = update_candle(pair, tf, candle)
+                if is_new:
+                    asyncio.create_task(run_analysis(pair, tf))
+        except Exception:
+            pass
+
     async def _connect_chunk(stream_list: list, chunk_idx: int):
         """Maintain a single WebSocket connection for a slice of streams."""
+        fail_count   = 0
+        last_msg_at  = time.time()
+
         while True:
             url = "wss://stream.binance.com:9443/stream?streams=" + "/".join(stream_list)
+            backoff = min(10 * (2 ** min(fail_count, 4)), 120)  # 10→20→40→80→120s max
+
             try:
                 log.info(f"WebSocket chunk-{chunk_idx} connecting: {len(stream_list)} streams")
                 async with websockets.connect(
                     url,
-                    ping_interval=30,
-                    ping_timeout=10,
-                    max_size=10 * 1024 * 1024,   # 10 MB — large candle bursts
+                    ping_interval=20,     # send ping every 20s
+                    ping_timeout=20,      # wait up to 20s for pong (was 10s — too short)
+                    close_timeout=10,
+                    max_size=10 * 1024 * 1024,
+                    open_timeout=30,      # connection timeout
                 ) as ws:
                     log.info(f"WebSocket chunk-{chunk_idx} connected ✓")
+                    fail_count  = 0       # reset on successful connect
+                    last_msg_at = time.time()
+
+                    # On reconnect: fetch missed candles for all pairs in this chunk
+                    if fail_count == 0:
+                        # Extract unique pair/tf combos from this chunk's streams
+                        missed_pairs = set()
+                        for stream in stream_list:
+                            # format: btcusdt@kline_4h
+                            parts = stream.split('@kline_')
+                            if len(parts) == 2:
+                                sym = parts[0].upper()
+                                tf  = next((t for t, b in TF_TO_BINANCE.items() if b == parts[1] and t in TIMEFRAMES), None)
+                                if tf:
+                                    missed_pairs.add((sym, tf))
+                        if missed_pairs:
+                            async with aiohttp.ClientSession() as session:
+                                tasks_rc = [_fetch_missed_candles(session, p, t) for p, t in missed_pairs]
+                                await asyncio.gather(*tasks_rc, return_exceptions=True)
+
                     async for message in ws:
+                        last_msg_at = time.time()
                         try:
                             msg  = json.loads(message)
                             k    = msg['data']['k']
@@ -1372,8 +1785,9 @@ async def binance_websocket():
                             log.debug(f"WS chunk-{chunk_idx} message error: {e}")
 
             except Exception as e:
-                log.error(f"WebSocket chunk-{chunk_idx} error: {e} — reconnecting in 10s")
-                await asyncio.sleep(10)
+                fail_count += 1
+                log.error(f"WebSocket chunk-{chunk_idx} error (#{fail_count}): {e} — reconnecting in {backoff}s")
+                await asyncio.sleep(backoff)
 
     while True:
         if not PAIRS:
@@ -1525,6 +1939,37 @@ async def check_outcomes():
                     rr = round(abs(trailing_sl - entry) / sl_dist, 2)
                     update_signal_outcome(row['id'], 'WIN', trailing_sl, rr)
                     log.info(f"[OUTCOME] WIN  {row['pair']} {row['type']} R:{rr} (trail locked at expiry)")
+
+# ── Periodic Candle Cache Save ────────────────────────────────────────────────
+
+async def periodic_candle_cache_save():
+    """
+    Save candle_store → SQLite candle_cache every 15 minutes.
+
+    Why 15 min:
+      - Short enough that a crash/restart loses at most 15 min of candles
+      - Long enough to not thrash the DB
+      - Aligns with periodic_pair_screening() so cache is always current
+
+    On a 10-day offline restart: last save was ≤15 min before shutdown,
+    so gap = 10 days + ≤15 min → smart_bootstrap() handles this correctly.
+    """
+    from db import save_candle_cache as _save_cache
+
+    # First save: wait 5 min so bootstrap fully completes before writing
+    await asyncio.sleep(5 * 60)
+
+    SAVE_INTERVAL = 15 * 60   # every 15 minutes thereafter
+
+    while True:
+        try:
+            if candle_store:
+                saved = _save_cache(candle_store)
+                log.debug(f"[CandleCache] 💾 Saved {saved} streams to DB")
+        except Exception as e:
+            log.warning(f"[CandleCache] Save failed: {e}")
+        await asyncio.sleep(SAVE_INTERVAL)
+
 
 # ── Periodic EMA200 Re-Screen ─────────────────────────────────────────────────
 
@@ -1720,9 +2165,9 @@ async def _background_startup():
         PAIRS = _futures_universe[:] or PROFITABLE_PAIRS[:]
 
     try:
-        await asyncio.wait_for(bootstrap_data(), timeout=300)
+        await asyncio.wait_for(smart_bootstrap(), timeout=300)
     except asyncio.TimeoutError:
-        log.warning("Bootstrap timed out — marking done with partial data")
+        log.warning("smart_bootstrap timed out — marking done with partial data")
 
     bootstrap_state["done"]    = True
     bootstrap_state["streams"] = len(candle_store)
@@ -1741,6 +2186,7 @@ async def _background_startup():
     asyncio.create_task(binance_websocket())
     asyncio.create_task(check_outcomes())
     asyncio.create_task(periodic_pair_screening())
+    asyncio.create_task(periodic_candle_cache_save())
 
     log.info(f"Engine v3 started on http://localhost:8732 | "
              f"Pairs:{len(PAIRS)} | TFs:{TIMEFRAMES} | "

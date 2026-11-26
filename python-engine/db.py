@@ -9,6 +9,7 @@ Changes from v1:
 """
 import sqlite3
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -373,3 +374,154 @@ def get_performance_stats() -> dict:
             'win_rate': round(bt_wins / bt_total * 100, 1) if bt_total > 0 else 0,
         },
     }
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# CANDLE CACHE — persist candle_store to SQLite so restarts are instant
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+import math
+
+# TF → seconds (used to calculate gap on long offline periods)
+_TF_SECS = {
+    '1m': 60, '5m': 300, '15m': 900, '30m': 1800,
+    '1h': 3600, '2h': 7200, '4h': 14400, '6h': 21600,
+    '12h': 43200, '1d': 86400,
+}
+
+# How many candles each TF stores (must match bootstrap TF_LIMITS)
+_TF_MAX_CANDLES = {
+    '15m': 900, '30m': 560, '4h': 262, '6h': 248,
+}
+
+
+def save_candle_cache(candle_store: dict) -> int:
+    """
+    Persist candle_store dict → candle_cache table in SQLite.
+
+    candle_store = { "BTCUSDT_4h": [{time, open, high, low, close, volume}, ...] }
+
+    Returns number of keys saved.
+    Called periodically (every 15 min) and on graceful shutdown.
+    Fast: SQLite INSERT OR REPLACE with JSON blob — 1,336 keys ≈ 200ms.
+    """
+    if not candle_store:
+        return 0
+
+    conn = get_conn()
+    now  = int(time.time())
+    saved = 0
+
+    try:
+        # Use executemany for speed
+        rows = []
+        for key, candles in candle_store.items():
+            if not candles:
+                continue
+            rows.append((key, json.dumps(candles), now))
+            saved += 1
+
+        conn.executemany(
+            "INSERT OR REPLACE INTO candle_cache (key, data, updated_at) VALUES (?,?,?)",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return saved
+
+
+def load_candle_cache() -> dict:
+    """
+    Load candle_cache table → candle_store dict.
+
+    Returns full candle_store populated from DB — instant (no network calls).
+    Returns empty dict if cache is empty (first ever run).
+
+    On return, caller should call smart_gap_fill() to fetch only the missing
+    candles since the last cached candle time.
+    """
+    conn   = get_conn()
+    rows   = conn.execute("SELECT key, data FROM candle_cache").fetchall()
+    conn.close()
+
+    store = {}
+    for row in rows:
+        try:
+            candles = json.loads(row['data'])
+            if isinstance(candles, list) and candles:
+                store[row['key']] = candles
+        except Exception:
+            pass  # corrupt entry — skip, will be re-fetched
+
+    return store
+
+
+def get_cache_staleness() -> dict:
+    """
+    Returns per-TF staleness info so smart_bootstrap knows how many candles to fetch.
+
+    Returns dict: {
+        "BTCUSDT_4h": {
+            "last_time": 1795300000,   ← unix timestamp of last cached candle
+            "age_secs":  3600,         ← seconds since last candle
+            "gap_candles": 1,          ← how many candles to fetch
+            "needs_full":  False,      ← True if gap > stored limit (re-fetch all)
+        }, ...
+    }
+    """
+    conn = get_conn()
+    rows = conn.execute("SELECT key, data FROM candle_cache").fetchall()
+    conn.close()
+
+    now    = int(time.time())
+    result = {}
+
+    for row in rows:
+        key = row['key']
+        try:
+            candles = json.loads(row['data'])
+            if not candles:
+                continue
+
+            # Extract TF from key e.g. "BTCUSDT_4h" → "4h"
+            tf = key.rsplit('_', 1)[-1]  # last segment after final underscore
+
+            last_time  = candles[-1]['time']   # unix seconds of last candle
+            age_secs   = now - last_time
+            tf_secs    = _TF_SECS.get(tf, 3600)
+            max_stored = _TF_MAX_CANDLES.get(tf, 300)
+
+            # How many candles are missing since last cached one
+            # Add 2 buffer to ensure we cover the in-progress candle
+            gap = math.ceil(age_secs / tf_secs) + 2
+            needs_full = gap >= max_stored  # gap larger than what we store → full re-fetch
+
+            result[key] = {
+                'last_time':   last_time,
+                'age_secs':    age_secs,
+                'gap_candles': min(gap, max_stored),
+                'needs_full':  needs_full,
+                'tf':          tf,
+            }
+        except Exception:
+            # Corrupt or malformed — force full re-fetch
+            tf = key.rsplit('_', 1)[-1]
+            result[key] = {
+                'last_time':   0,
+                'age_secs':    999999,
+                'gap_candles': _TF_MAX_CANDLES.get(tf, 300),
+                'needs_full':  True,
+                'tf':          tf,
+            }
+
+    return result
+
+
+def clear_candle_cache() -> None:
+    """Wipe candle_cache table (useful for testing or forced full re-fetch)."""
+    conn = get_conn()
+    conn.execute("DELETE FROM candle_cache")
+    conn.commit()
+    conn.close()

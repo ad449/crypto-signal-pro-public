@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import browser from "webextension-polyfill";
-import type { SignalOutcome, PerformanceStats, OutcomeStatus } from "../../shared/types";
+import type { SignalOutcome, PerformanceStats, OutcomeStatus, MarketPulse } from "../../shared/types";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -687,6 +687,250 @@ const HistoryRow: React.FC<{ o:SignalOutcome; idx:number; onResolved?:()=>void }
   );
 };
 
+// ─── Market Pulse Widget ──────────────────────────────────────────────────────
+
+const REGIME_CFG: Record<string, { icon: string; label: string; color: string; bg: string; border: string; barColor: string }> = {
+  TRENDING_BULL: {
+    icon: "🚀", label: "Trending Bull",
+    color: "#3fb950", bg: "rgba(63,185,80,.07)",   border: "rgba(63,185,80,.25)",  barColor: "#3fb950",
+  },
+  RECOVERING: {
+    icon: "📈", label: "Recovering",
+    color: "#56d364", bg: "rgba(86,211,100,.07)",  border: "rgba(86,211,100,.25)", barColor: "#56d364",
+  },
+  RANGING: {
+    icon: "↔️", label: "Ranging",
+    color: "#d29922", bg: "rgba(210,153,34,.07)",  border: "rgba(210,153,34,.25)", barColor: "#d29922",
+  },
+  WEAKENING: {
+    icon: "⚠️", label: "Weakening",
+    color: "#e88c2a", bg: "rgba(232,140,42,.07)",  border: "rgba(232,140,42,.25)", barColor: "#e88c2a",
+  },
+  TRENDING_BEAR: {
+    icon: "🐻", label: "Trending Bear",
+    color: "#f85149", bg: "rgba(248,81,73,.07)",   border: "rgba(248,81,73,.25)",  barColor: "#f85149",
+  },
+  UNKNOWN: {
+    icon: "❓", label: "Unknown",
+    color: "#8b949e", bg: "rgba(139,148,158,.07)", border: "rgba(139,148,158,.2)", barColor: "#8b949e",
+  },
+};
+
+const BIAS_CFG: Record<string, { label: string; color: string; bg: string }> = {
+  LONG:    { label: "LONG bias",    color: "#3fb950", bg: "rgba(63,185,80,.12)"  },
+  SHORT:   { label: "SHORT bias",   color: "#f85149", bg: "rgba(248,81,73,.12)"  },
+  NEUTRAL: { label: "NEUTRAL",      color: "#8b949e", bg: "rgba(139,148,158,.12)"},
+};
+
+interface IndicatorPillProps { label: string; value: string; color?: string; }
+const IndicatorPill: React.FC<IndicatorPillProps> = ({ label, value, color }) => (
+  <div style={{
+    display: "flex", flexDirection: "column", alignItems: "center", gap: 3,
+    background: "#1c2128", border: "1px solid #30363d", borderRadius: 8,
+    padding: "8px 14px", minWidth: 72,
+  }}>
+    <span style={{ fontSize: 10, color: "#7d8590", letterSpacing: ".5px", textTransform: "uppercase" }}>{label}</span>
+    <span style={{ fontSize: 15, fontWeight: 800, color: color ?? "#e6edf3", fontVariantNumeric: "tabular-nums" }}>{value}</span>
+  </div>
+);
+
+// Radar-style 5-regime confidence bar
+const RegimeBar: React.FC<{ scores: Partial<Record<string, number>> }> = ({ scores }) => {
+  const order = ["TRENDING_BULL", "RECOVERING", "RANGING", "WEAKENING", "TRENDING_BEAR"];
+  const total = Object.values(scores).reduce((a, b) => a + (b ?? 0), 0) || 1;
+  return (
+    <div style={{ display: "flex", gap: 3, height: 6, borderRadius: 4, overflow: "hidden" }}>
+      {order.map(r => {
+        const pct = ((scores[r] ?? 0) / total) * 100;
+        const cfg = REGIME_CFG[r];
+        return (
+          <div key={r} title={`${cfg.label}: ${pct.toFixed(0)}%`}
+            style={{ width: `${pct}%`, background: cfg.barColor, transition: "width .6s ease" }} />
+        );
+      })}
+    </div>
+  );
+};
+
+interface MarketPulseWidgetProps { pulse: MarketPulse | null; loading: boolean; }
+
+const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({ pulse, loading }) => {
+  if (loading) {
+    return (
+      <div style={{ maxWidth: 1200, margin: "0 auto", padding: "0 24px 32px" }}>
+        <div style={{
+          background: "#161b22", border: "1px solid #21262d", borderRadius: 14,
+          padding: "20px 24px", display: "flex", alignItems: "center", gap: 12,
+        }}>
+          <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#30363d", animation: "pulse 1.5s infinite" }} />
+          <span style={{ fontSize: 13, color: "#484f58" }}>Analysing market regime…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!pulse) return null;
+
+  const cfg     = REGIME_CFG[pulse.regime] ?? REGIME_CFG.UNKNOWN;
+  const biasCfg = BIAS_CFG[pulse.signal_bias] ?? BIAS_CFG.NEUTRAL;
+  const ind     = pulse.indicators ?? {};
+  const scores  = pulse.scores     ?? {};
+
+  const rsiColor = (v: number) =>
+    v >= 65 ? "#f85149" : v >= 55 ? "#d29922" : v <= 35 ? "#58a6ff" : "#8b949e";
+  const adxColor = (v: number) => v >= 35 ? "#3fb950" : v >= 25 ? "#d29922" : "#f85149";
+  const slopeColor = (v: number) => v > 0 ? "#3fb950" : v > -0.5 ? "#d29922" : "#f85149";
+  const pctColor  = (v: number) => v > 0 ? "#3fb950" : v > -3 ? "#d29922" : "#f85149";
+
+  const fmtPct = (v?: number) => v !== undefined ? `${v > 0 ? "+" : ""}${v.toFixed(1)}%` : "—";
+  const fmtNum = (v?: number, d = 1) => v !== undefined ? v.toFixed(d) : "—";
+
+  // Confidence bar width
+  const confPct = Math.max(0, Math.min(100, pulse.confidence));
+
+  return (
+    <div style={{ maxWidth: 1200, margin: "0 auto", padding: "0 24px 40px" }}>
+
+      {/* ── Header ── */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+        <span style={{ fontSize: 11, fontWeight: 700, color: "#484f58",
+          textTransform: "uppercase", letterSpacing: "1px" }}>🧠 Market Intelligence</span>
+        <div style={{ flex: 1, height: 1, background: "#21262d" }} />
+        <span style={{ fontSize: 10, color: "#484f58" }}>
+          Updated {pulse.timestamp ? new Date(pulse.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "—"}
+        </span>
+      </div>
+
+      {/* ── Main card ── */}
+      <div style={{
+        background: cfg.bg, border: `1.5px solid ${cfg.border}`,
+        borderRadius: 14, padding: "20px 22px",
+        boxShadow: `0 0 24px ${cfg.color}10`,
+        animation: "fadeIn .4s ease",
+      }}>
+
+        {/* Top row: regime badge + confidence + BTC price */}
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between",
+          flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
+
+          {/* Left — regime */}
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{
+              width: 52, height: 52, borderRadius: 14, fontSize: 26,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              background: `${cfg.color}18`, border: `1.5px solid ${cfg.border}`,
+            }}>
+              {cfg.icon}
+            </div>
+            <div>
+              <div style={{ fontSize: 20, fontWeight: 900, color: cfg.color, letterSpacing: "-.3px" }}>
+                {cfg.label}
+              </div>
+              <div style={{ fontSize: 12, color: "#8b949e", marginTop: 2 }}>
+                {pulse.what_it_means}
+              </div>
+            </div>
+          </div>
+
+          {/* Right — BTC price + bias badge */}
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+            <div style={{ fontSize: 22, fontWeight: 900, color: "#e6edf3",
+              fontVariantNumeric: "tabular-nums" }}>
+              ${pulse.btc_price > 0 ? pulse.btc_price.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {/* Bias badge */}
+              <span style={{
+                fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 20,
+                background: biasCfg.bg, color: biasCfg.color,
+                border: `1px solid ${biasCfg.color}44`,
+              }}>
+                {pulse.signal_bias === "LONG" ? "▲" : pulse.signal_bias === "SHORT" ? "▼" : "—"} {biasCfg.label}
+              </span>
+              {/* Mode badge */}
+              <span style={{
+                fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 20,
+                background: pulse.active_mode === "LONG" ? "rgba(63,185,80,.1)" : "rgba(248,81,73,.1)",
+                color: pulse.active_mode === "LONG" ? "#3fb950" : "#f85149",
+                border: `1px solid ${pulse.active_mode === "LONG" ? "rgba(63,185,80,.3)" : "rgba(248,81,73,.3)"}`,
+              }}>
+                {pulse.active_mode} mode
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Confidence bar */}
+        <div style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+            <span style={{ fontSize: 10, color: "#7d8590", textTransform: "uppercase", letterSpacing: ".5px" }}>
+              Classifier confidence
+            </span>
+            <span style={{ fontSize: 11, fontWeight: 800, color: cfg.color }}>{confPct}%</span>
+          </div>
+          <div style={{ height: 6, background: "#21262d", borderRadius: 4, overflow: "hidden" }}>
+            <div style={{
+              height: "100%", width: `${confPct}%`,
+              background: `linear-gradient(90deg, ${cfg.color}88, ${cfg.color})`,
+              borderRadius: 4, transition: "width .8s ease",
+            }} />
+          </div>
+        </div>
+
+        {/* Regime distribution bar */}
+        {Object.keys(scores).length > 0 && (
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ fontSize: 10, color: "#7d8590", textTransform: "uppercase",
+              letterSpacing: ".5px", marginBottom: 5 }}>
+              Regime distribution
+            </div>
+            <RegimeBar scores={scores} />
+            <div style={{ display: "flex", gap: 10, marginTop: 5, flexWrap: "wrap" }}>
+              {["TRENDING_BULL","RECOVERING","RANGING","WEAKENING","TRENDING_BEAR"].map(r => {
+                const c = REGIME_CFG[r];
+                return (
+                  <span key={r} style={{ fontSize: 9, color: c.color, display: "flex", alignItems: "center", gap: 3 }}>
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: c.color, display: "inline-block" }} />
+                    {c.label}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Indicator pills */}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {ind.rsi_4h !== undefined && (
+            <IndicatorPill label="RSI 4h" value={fmtNum(ind.rsi_4h)} color={rsiColor(ind.rsi_4h)} />
+          )}
+          {ind.adx !== undefined && (
+            <IndicatorPill label="ADX" value={fmtNum(ind.adx)} color={adxColor(ind.adx)} />
+          )}
+          {ind.ema200_slope !== undefined && (
+            <IndicatorPill label="EMA200 slope" value={`${fmtPct(ind.ema200_slope)}`} color={slopeColor(ind.ema200_slope)} />
+          )}
+          {ind.pct_vs_ema20_4h !== undefined && (
+            <IndicatorPill label="vs EMA20 (4h)" value={fmtPct(ind.pct_vs_ema20_4h)} color={pctColor(ind.pct_vs_ema20_4h)} />
+          )}
+          {ind.pct_vs_ema50_1d !== undefined && (
+            <IndicatorPill label="vs EMA50 (1D)" value={fmtPct(ind.pct_vs_ema50_1d)} color={pctColor(ind.pct_vs_ema50_1d)} />
+          )}
+          {ind.vol_ratio !== undefined && (
+            <IndicatorPill label="Vol ratio" value={`×${ind.vol_ratio.toFixed(2)}`}
+              color={ind.vol_ratio > 1.3 ? "#3fb950" : ind.vol_ratio < 0.7 ? "#f85149" : "#8b949e"} />
+          )}
+          {ind.macd_hist !== undefined && (
+            <IndicatorPill label="MACD hist" value={ind.macd_hist >= 0 ? `+${ind.macd_hist.toFixed(1)}` : ind.macd_hist.toFixed(1)}
+              color={ind.macd_hist >= 0 ? "#3fb950" : "#f85149"} />
+          )}
+        </div>
+
+      </div>
+    </div>
+  );
+};
+
 // ─── Main Performance Page ────────────────────────────────────────────────────
 
 type FilterType = "ALL" | "WIN" | "LOSS" | "PENDING" | "EXPIRED";
@@ -834,6 +1078,8 @@ const PerformancePage: React.FC = () => {
   const [regime,      setRegime]      = useState<string>("");
   const [btcReason,   setBtcReason]   = useState<string>("");
   const [backtestSummary, setBacktestSummary] = useState<{total:number;wins:number;win_rate:number}|null>(null);
+  const [marketPulse,  setMarketPulse]  = useState<MarketPulse | null>(null);
+  const [pulseLoading, setPulseLoading] = useState(true);
   // ── Source selector ──────────────────────────────────────────────────────
   const [boardSource] = useState<string>("local");
   const [tvSymbol, setTvSymbol]   = useState<string>("BTCUSDT");
@@ -869,6 +1115,16 @@ const PerformancePage: React.FC = () => {
               setBtcReason(sd.btc_trend_reason ?? "");
             }
           } catch { /* non-critical */ }
+
+          // ── Fetch market regime from /market ─────────────────────────────
+          try {
+            const mr = await fetch(`${engineUrl}/market`, { signal: AbortSignal.timeout(4000) });
+            if (mr.ok) {
+              const md = await mr.json();
+              setMarketPulse(md as MarketPulse);
+            }
+          } catch { /* non-critical */ }
+          finally { setPulseLoading(false); }
         }
       } catch {
         setEngineOnline(false);
@@ -1097,8 +1353,7 @@ const PerformancePage: React.FC = () => {
             }}>
               {syncing ? "⏳ Syncing…" : "⟳ Sync from Engine"}
             </button>
-          </div>
-        ) : (
+          </div>        ) : (
           <>
             {/* ── SECTION TABS ─────────────────────────────────────────── */}
             <div style={{ display:"flex", gap:3, marginBottom:24,
@@ -1415,6 +1670,9 @@ const PerformancePage: React.FC = () => {
           </>
         )}
       </div>
+
+      {/* ── MARKET INTELLIGENCE — always visible, with or without signal data ── */}
+      <MarketPulseWidget pulse={marketPulse} loading={pulseLoading} />
 
       {/* ── DEMO ACCOUNT ───────────────────────────────────────────────────── */}
       <DemoPanel />

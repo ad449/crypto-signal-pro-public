@@ -1,6 +1,6 @@
 {
   "name": "crypto-signal-firefox-ext",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "description": "Firefox extension for crypto trading signal generation",
   "private": true,
   "scripts": {

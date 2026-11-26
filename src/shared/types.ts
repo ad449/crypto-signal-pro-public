@@ -289,6 +289,50 @@ export type BackgroundRequest =
   | { type: 'OPEN_PERFORMANCE' }
   | { type: 'TEST_BINANCE_CONNECTION'; apiKey: string; apiSecret: string; testnet?: boolean };
 
+// ─── Market Regime ───────────────────────────────────────────────────────────
+
+export type MarketRegime =
+  | 'TRENDING_BULL'
+  | 'RECOVERING'
+  | 'RANGING'
+  | 'WEAKENING'
+  | 'TRENDING_BEAR'
+  | 'UNKNOWN';
+
+export type SignalBias = 'LONG' | 'SHORT' | 'NEUTRAL';
+
+export interface MarketPulseIndicators {
+  rsi_4h:           number;
+  rsi_6h:           number;
+  adx:              number;
+  ema200_slope:     number;   // % over 10 daily bars
+  macd_hist:        number;
+  vol_ratio:        number;
+  pct_vs_ema20_4h:  number;
+  pct_vs_ema50_4h:  number;
+  pct_vs_ema20_1d:  number;
+  pct_vs_ema50_1d:  number;
+}
+
+export interface MarketPulse {
+  regime:          MarketRegime;
+  regime_label:    string;        // e.g. "Trending Bear"
+  regime_emoji:    string;        // e.g. "🐻"
+  regime_color:    string;        // hex color for UI
+  confidence:      number;        // 50–100
+  signal_bias:     SignalBias;
+  what_it_means:   string;        // plain-English one-liner
+
+  bullish:         boolean;
+  market_trend:    'bullish' | 'bearish';
+  active_mode:     'LONG' | 'SHORT';
+  btc_price:       number;
+
+  indicators:      Partial<MarketPulseIndicators>;
+  scores:          Partial<Record<MarketRegime, number>>;
+  timestamp:       number;
+}
+
 // ─── User Settings ────────────────────────────────────────────────────────────
 
 export interface BinanceConfig {
