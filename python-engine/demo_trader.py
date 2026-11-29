@@ -224,12 +224,40 @@ def _close_position(pos: dict, close_price: float, reason: str = "tp") -> dict:
         "reason":     reason,
         "opened_at":  pos.get("opened_at", 0),
         "closed_at":  int(time.time() * 1000),
+        # R-multiple: how many R units gained/lost vs SL distance
+        "r_multiple": round(net_pnl / abs(entry - pos.get("sl", entry)) / pos.get("qty", 1)
+                            if pos.get("sl") and pos.get("qty") and abs(entry - pos.get("sl", entry)) > 0
+                            else 0, 2),
     }
 
     _account["open_positions"] = [p for p in _account["open_positions"] if p["symbol"] != symbol]
     _account["trade_history"].insert(0, trade)
     _account["trade_history"] = _account["trade_history"][:100]  # keep last 100
     _save()
+
+    # ── Sync signals DB to match demo account outcome ─────────────────────────
+    # The signals DB checks TP independently (may mark WIN before trail exit).
+    # Override with the actual demo trade result so both stay in sync.
+    try:
+        from db import update_signal_outcome, get_conn as _get_conn
+        rr_achieved = round(net_pnl / (margin / LEVERAGE * abs(entry - pos.get("sl", entry)) / entry)
+                            if pos.get("sl") and abs(entry - pos.get("sl", entry)) > 0
+                            else (1.0 if result == "WIN" else -1.0), 2)
+        # Find matching signal by pair + type + status
+        conn = _get_conn()
+        sig_row = conn.execute(
+            "SELECT id FROM signals WHERE pair=? AND type=? AND status IN ('PENDING','WIN','LOSS') "
+            "ORDER BY timestamp DESC LIMIT 1",
+            (symbol, side)
+        ).fetchone()
+        conn.close()
+        if sig_row:
+            rr_val = round(net_pnl / abs(close_price - entry) * abs(pos.get("risk_reward", 2.3)), 2) \
+                     if net_pnl > 0 else -1.0
+            update_signal_outcome(sig_row[0], result, close_price, rr_achieved)
+            log.info(f"[DEMO] Synced signals DB: {symbol} {result} rr={rr_achieved}")
+    except Exception as e:
+        log.debug(f"[DEMO] Signal DB sync failed: {e}")
 
     log.info(f"[DEMO] Closed {side} {symbol} @ ${close_price} | PnL=${net_pnl:+.4f} ({result}) | reason={reason}")
     return {"success": True, "trade": trade, "pnl": net_pnl, "result": result}
@@ -303,8 +331,10 @@ async def get_account_snapshot() -> dict:
         "starting_balance": starting,
         "equity":           round(equity, 4),
         "unrealized_pnl":   round(unrealized, 4),
-        "total_pnl":        round(total_pnl, 4),
+        "closed_pnl":       round(total_pnl, 4),               # closed trades only
+        "total_pnl":        round(total_pnl + unrealized, 4),  # closed + unrealized
         "total_pnl_pct":    total_pnl_pct,
+        "locked_margin":    round(sum(p.get("margin",0) for p in _account["open_positions"]), 2),
         "total_fees":       round(_account.get("total_fees", 0), 6),
         "open_positions":   _account["open_positions"],
         "trade_history":    history[:20],
@@ -313,7 +343,8 @@ async def get_account_snapshot() -> dict:
             "losses":      len(losses),
             "total":       total,
             "win_rate":    win_rate,
-            "total_pnl":   round(total_pnl, 4),
+            "closed_pnl":  round(total_pnl, 4),
+            "total_pnl":   round(total_pnl + unrealized, 4),
             "avg_win":     round(avg_win, 4),
             "avg_loss":    round(avg_loss, 4),
             "best_trade":  round(best, 4),

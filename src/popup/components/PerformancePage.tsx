@@ -1751,17 +1751,23 @@ const DemoPanel: React.FC = () => {
       {/* Account cards */}
       <div style={{ display:'grid', gridTemplateColumns:'repeat(5,1fr)', gap:10, marginBottom:16 }}>
         {[
-          { label:'Starting', val:`$200.00`, color:'#e6edf3' },
-          { label:'Balance',  val:`$${bal.toFixed(2)}`, color:'#e6edf3' },
-          { label:'Equity',   val:`$${eq.toFixed(2)}`,  color: col(eq-200) },
-          { label:'Realized P&L', val:`${pnl>=0?'+':''}$${pnl.toFixed(2)} (${pct>=0?'+':''}${pct.toFixed(1)}%)`, color: col(pnl) },
-          { label:'Unrealized', val:`${unr>=0?'+':''}$${unr.toFixed(2)}`, color: col(unr) },
-        ].map(({label,val,color}) => (
+          { label:'Balance (free)',   val:`$${bal.toFixed(2)}`, color:'#e6edf3',
+            sub: pos.length > 0 ? `$${(pos.reduce((s:number,p:any)=>s+p.margin,0)).toFixed(0)} locked in ${pos.length} trade${pos.length>1?'s':''}` : 'no open trades' },
+          { label:'Equity',           val:`$${eq.toFixed(2)}`,  color: col(eq-200),
+            sub: 'balance + unrealized' },
+          { label:'Unrealized P&L',   val:`${unr>=0?'+':''}$${unr.toFixed(2)}`, color: col(unr),
+            sub: pos.length > 0 ? `${pos.length} open position${pos.length>1?'s':''}` : '—' },
+          { label:'Closed P&L',       val:`${pnl>=0?'+':''}$${pnl.toFixed(2)}`, color: col(pnl),
+            sub: `${(demo.stats?.wins??0)}W / ${(demo.stats?.losses??0)}L resolved` },
+          { label:'Account Return',   val:`${pct>=0?'+':''}${pct.toFixed(2)}%`, color: col(pct),
+            sub: `equity vs $200 start` },
+        ].map(({label,val,color,sub}) => (
           <div key={label} style={{ background:'#161b22', border:'1px solid #30363d',
                                      borderRadius:10, padding:'12px 14px' }}>
             <div style={{ fontSize:10, color:'#8b949e', textTransform:'uppercase',
                            letterSpacing:'.6px', marginBottom:6 }}>{label}</div>
             <div style={{ fontSize:16, fontWeight:800, color, lineHeight:1 }}>{val}</div>
+            {sub && <div style={{ fontSize:9, color:'#484f58', marginTop:4 }}>{sub}</div>}
           </div>
         ))}
       </div>
@@ -1770,15 +1776,18 @@ const DemoPanel: React.FC = () => {
       {stats.total > 0 && (
         <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:10, marginBottom:16 }}>
           {[
-            { label:'Wins',     val:String(stats.wins),    color:'#3fb950' },
-            { label:'Losses',   val:String(stats.losses),  color:'#f85149' },
-            { label:'Win Rate', val:`${stats.win_rate}%`,  color: stats.win_rate>=50?'#3fb950':'#d29922' },
-            { label:'Total P&L',val:`${stats.total_pnl>=0?'+':''}$${stats.total_pnl.toFixed(2)}`, color:col(stats.total_pnl) },
-          ].map(({label,val,color}) => (
+            { label:'Wins',          val:String(stats.wins),    color:'#3fb950' },
+            { label:'Losses',        val:String(stats.losses),  color:'#f85149' },
+            { label:'Win Rate',      val:`${stats.win_rate}%`,  color: stats.win_rate>=50?'#3fb950':'#d29922' },
+            { label:'Total P&L',     val:`${(pnl+unr)>=0?'+':''}$${(pnl+unr).toFixed(2)}`,
+              color:col(pnl+unr),
+              sub: `closed $${pnl>=0?'+':''}${pnl.toFixed(2)} + open $${unr>=0?'+':''}${unr.toFixed(2)}` },
+          ].map(({label,val,color,sub}:any) => (
             <div key={label} style={{ background:'#161b22', border:'1px solid #30363d',
                                        borderRadius:8, padding:'10px 14px', textAlign:'center' }}>
               <div style={{ fontSize:20, fontWeight:900, color, lineHeight:1 }}>{val}</div>
               <div style={{ fontSize:9, color:'#8b949e', marginTop:4, textTransform:'uppercase', letterSpacing:'.5px' }}>{label}</div>
+              {sub && <div style={{ fontSize:9, color:'#484f58', marginTop:2 }}>{sub}</div>}
             </div>
           ))}
         </div>

@@ -1460,6 +1460,16 @@ async def run_analysis(pair: str, tf: str):
                 if f'🟠 Strategy: Pattern ({psig.pattern})' not in pd['reasons']:
                     pd['reasons'].insert(0, f'🟠 Strategy: Pattern ({psig.pattern}) — {tf} breakout')
 
+                # Apply same confidence dead-zone block as RSI signals
+                # 80-85% dead zone proven by live data: 34.6% WR, -3.8R net
+                pat_conf = pd.get('confidence', 0)
+                if pat_conf < MIN_CONFIDENCE:
+                    log.debug(f"[PAT CONF] {pair} {tf} {psig.pattern} conf={pat_conf}% below minimum")
+                    continue
+                if BLOCK_CONF_LO <= pat_conf <= BLOCK_CONF_HI:
+                    log.debug(f"[PAT CONF BLOCK] {pair} {tf} {psig.pattern} conf={pat_conf}% in dead zone ({BLOCK_CONF_LO}-{BLOCK_CONF_HI}%)")
+                    continue
+
                 # Save to DB
                 save_signal(pd)
                 _notify_bot(pd)

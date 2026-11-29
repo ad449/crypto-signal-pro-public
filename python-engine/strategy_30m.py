@@ -1,22 +1,6 @@
 """
-strategy_30m.py — 30-Minute EMA Pullback Strategy (Both Directions)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Backtest results (25 pairs, 2 months):
-  SHORT (bear market): 69.6% WR, +8.49R, PF=2.13
-  RSI sweet spot: 47-54 → 100% WR on all 8 signals in that zone
-
-Works BOTH directions:
-  SHORT: price bounces UP to EMA21/50, gets rejected → sell
-  LONG:  price pulls DOWN to EMA21/50, bounces → buy
-
-Key differences vs 4h/6h strategy:
-  - RSI tightened to 47-54 (vs 42-58 on 4h) — only the sweet spot
-  - Slope tighter: -0.3% to -1.5% SHORT / +0.3% to +1.5% LONG
-  - ATR SL multiplier 1.2× (vs 1.5× on 4h) — 30m moves are smaller
-  - MIN_SL_PCT 0.3%, MAX_SL_PCT 2.5% (vs 5% on 4h)
-  - ADX minimum 22 (vs 20 on 4h)
-  - DEFAULT_RR 2.0 (vs 2.3 on 4h) — shorter moves on 30m
+strategy_30m.py - 30-Minute EMA Pullback Strategy (Both Directions)
+Backtest: SHORT 69.6% WR, +8.49R | RSI sweet spot 47-54 = 100% WR
 """
 
 import uuid
