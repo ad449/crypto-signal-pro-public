@@ -39,6 +39,7 @@ from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DIS
 from strategy_ema_pullback import compute_ema_pullback_signals
 from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
 from strategy_pump_reversal import compute_pump_reversal_signals
+from strategy_volume_spike  import check_volume_spike, clear_cooldowns as _clear_spike_cooldowns
 from strategy_mtf_short import compute_mtf_short_signals
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
@@ -603,6 +604,35 @@ async def proxy_raw_signals(limit: int = 50, blocked_only: bool = False, strateg
         return {'signals': rows, 'count': len(rows), 'source': 'raw_signals'}
     except Exception as e:
         return {'signals': [], 'count': 0, 'error': str(e), 'note': 'raw_signals table not yet created — start the data collector first'}
+
+@app.get("/spikes")
+def get_spikes(limit: int = 20):
+    """
+    Recent Volume Spike LONG signals (body ≥ 2.5%, vol ≥ 7×).
+    Backtest: 66.7% WR | +0.907% EV per trade (381 signals, 44 days).
+    No ML filter — fires directly on candle close.
+    Returns the same schema as /signals for extension compatibility.
+    """
+    import sqlite3 as _sq
+    from pathlib import Path as _P
+    DB = _P(__file__).parent / 'signals.db'
+    try:
+        conn = _sq.connect(DB)
+        conn.row_factory = _sq.Row
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM signals "
+            "WHERE setup_type = 'VOLUME_SPIKE_PUMP' "
+            "ORDER BY timestamp DESC LIMIT ?", (limit,)
+        ).fetchall()]
+        conn.close()
+        return {
+            'signals': [_to_camel(r) for r in rows],
+            'count':   len(rows),
+            'strategy': 'VOLUME_SPIKE_PUMP',
+            'backtest': {'wr': 66.7, 'ev': '+0.907%', 'signals': 381, 'days': 44},
+        }
+    except Exception as e:
+        return {'signals': [], 'count': 0, 'error': str(e)}
 
 @app.get("/compare")
 async def proxy_compare():
@@ -1911,6 +1941,29 @@ async def binance_websocket():
                                 asyncio.create_task(run_analysis(pair, tf))
                                 if k['x']:
                                     realtime_ema200_check(pair, tf)
+                                    # ── Volume Spike LONG — fires on 15m close ──
+                                    # Backtest: 66.7% WR, +0.907% EV (body≥2.5%, vol≥7×)
+                                    # No ML filter — fires directly
+                                    if tf == '15m':
+                                        try:
+                                            _candles = candle_store.get(f"{pair}_15m", [])
+                                            spike = check_volume_spike(_candles, pair, '15m')
+                                            if spike:
+                                                # Dedup via save_signal (checks candle_time window)
+                                                save_signal(spike)
+                                                _notify_bot(spike)
+                                                _alert_signal(spike, pair, '15m')
+                                                log.info(
+                                                    f"[VOL SPIKE] LONG {pair} 15m | "
+                                                    f"body={spike['indicators']['body_pct']:+.1f}% | "
+                                                    f"vol={spike['indicators']['vol_mult']:.1f}× | "
+                                                    f"conf={spike['confidence']}% | "
+                                                    f"entry=${spike['entry']:.4g} "
+                                                    f"TP=${spike['takeProfit']:.4g} "
+                                                    f"SL=${spike['stopLoss']:.4g}"
+                                                )
+                                        except Exception as _se:
+                                            log.debug(f"Vol spike error {pair}: {_se}")
 
                         except Exception as e:
                             log.debug(f"WS chunk-{chunk_idx} message error: {e}")
@@ -2314,6 +2367,7 @@ async def _background_startup():
     except Exception as e:
         log.warning(f"Telegram bot not started: {e}")
 
+    _clear_spike_cooldowns()   # reset volume spike dedup on restart
     asyncio.create_task(binance_websocket())
     asyncio.create_task(check_outcomes())
     asyncio.create_task(periodic_pair_screening())
