@@ -319,6 +319,7 @@ def health():
         "market_trend":     "bullish" if _btc_trend_cache.get('bullish', True) else "bearish",
         "active_mode":      "LONG"    if _btc_trend_cache.get('bullish', True) else "SHORT",
         "btc_trend_reason": _btc_trend_cache.get('reason', 'Checking BTC trend…'),
+        "rally_override":   _btc_trend_cache.get('rally_override', False),
         "timestamp":        int(time.time() * 1000),
     }
 
@@ -1345,6 +1346,39 @@ async def update_btc_trend():
                    above_4h_ema20    and above_4h_ema50    and
                    ema200_not_crashing)
 
+        # ── BROAD RALLY OVERRIDE ──────────────────────────────────────────────
+        # When 60+ pairs are up 5%+ in one day, the market clearly flipped
+        # bullish regardless of what BTC daily EMA says.
+        # In this case we temporarily enable LONG strategies even if macro is BEAR.
+        # This catches broad recovery rallies like today (99 coins up 5%+).
+        rally_override = False
+        try:
+            async with aiohttp.ClientSession() as _sess:
+                async with _sess.get(
+                    'https://api.binance.com/api/v3/ticker/24hr',
+                    timeout=aiohttp.ClientTimeout(total=8)
+                ) as _r:
+                    if _r.status == 200:
+                        _all = await _r.json()
+                        _EXCL = {'USDCUSDT','BUSDUSDT','TUSDUSDT','USDPUSDT',
+                                 'FDUSDUSDT','DAIUSDT','EURUSDT','UUSDT'}
+                        _up5  = sum(1 for t in _all
+                                   if t['symbol'].endswith('USDT')
+                                   and t['symbol'] not in _EXCL
+                                   and float(t.get('priceChangePercent', 0)) >= 5)
+                        _up10 = sum(1 for t in _all
+                                   if t['symbol'].endswith('USDT')
+                                   and t['symbol'] not in _EXCL
+                                   and float(t.get('priceChangePercent', 0)) >= 10)
+                        # Trigger: >60 coins up 5%+ OR >20 coins up 10%+ in 24h
+                        rally_override = _up5 >= 60 or _up10 >= 20
+                        if rally_override:
+                            log.info(f"[RALLY OVERRIDE] 🚀 {_up5} pairs up 5%+, {_up10} up 10%+ — enabling LONG mode")
+                            bullish = True
+                            regime  = 'TRENDING_BULL'
+        except Exception as _e:
+            log.debug(f"Rally check failed: {_e}")
+
         # Regime label (used in EMA PB gate)
         if bullish and adx_4h >= 22:
             regime = 'TRENDING_BULL'
@@ -1363,19 +1397,21 @@ async def update_btc_trend():
             f"4H/EMA50=${ema50_4h:,.0f}{'✅' if above_4h_ema50 else '❌'} | "
             f"EMA200slope={ema200_slope*100:.2f}%{'✅' if ema200_not_crashing else '❌'} | "
             f"ADX={adx_4h:.1f} | Regime={regime}"
+            + (" | 🚀 RALLY_OVERRIDE" if rally_override else "")
         )
 
         prev = _btc_trend_cache['bullish']
         _btc_trend_cache = {
-            'bullish':       bullish,
-            'checked_at':    now,
-            'btc_price':     btc_price,
-            'ema20':         ema20_d,
-            'ema50':         ema50_d,
-            'ema200_slope':  ema200_slope,
-            'adx':           adx_4h,
-            'regime':        regime,
-            'reason':        reason,
+            'bullish':        bullish,
+            'checked_at':     now,
+            'btc_price':      btc_price,
+            'ema20':          ema20_d,
+            'ema50':          ema50_d,
+            'ema200_slope':   ema200_slope,
+            'adx':            adx_4h,
+            'regime':         regime,
+            'reason':         reason,
+            'rally_override': rally_override,
         }
 
         if bullish != prev:
