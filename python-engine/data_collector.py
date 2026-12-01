@@ -149,6 +149,21 @@ def init_collector_db():
 def save_raw_signal(sig: dict, ml_score: float, ml_blocked: bool, ml_threshold: float,
                     strategy: str):
     """Save a pre-ML signal to raw_signals table."""
+
+    # Sanitize indicators — convert numpy types to Python native
+    def _sanitize(obj):
+        if isinstance(obj, dict):  return {k: _sanitize(v) for k, v in obj.items()}
+        if isinstance(obj, list):  return [_sanitize(v) for v in obj]
+        try:
+            import numpy as _np
+            if isinstance(obj, _np.bool_):    return bool(obj)
+            if isinstance(obj, _np.integer):  return int(obj)
+            if isinstance(obj, _np.floating): return float(obj)
+            if isinstance(obj, _np.ndarray):  return obj.tolist()
+        except Exception: pass
+        return obj
+
+    sig_s = _sanitize(sig)
     conn = get_db()
     try:
         conn.execute('''
@@ -158,29 +173,29 @@ def save_raw_signal(sig: dict, ml_score: float, ml_blocked: bool, ml_threshold: 
              ml_score, ml_blocked, ml_threshold, status)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ''', (
-            sig['id'],
-            sig['pair'],
-            sig['timeframe'],
-            sig['type'],
-            sig.get('tier', 'NORMAL'),
-            sig['confidence'],
-            sig['entry'],
-            sig['stopLoss'],
-            sig['takeProfit'],
-            sig['riskReward'],
+            sig_s['id'],
+            sig_s['pair'],
+            sig_s['timeframe'],
+            sig_s['type'],
+            sig_s.get('tier', 'NORMAL'),
+            sig_s['confidence'],
+            sig_s['entry'],
+            sig_s['stopLoss'],
+            sig_s['takeProfit'],
+            sig_s['riskReward'],
             strategy,
-            json.dumps(sig.get('reasons', [])),
-            json.dumps(sig.get('indicators', {})),
-            sig['timestamp'],
-            sig.get('candleTime', 0),
-            round(ml_score, 4),
+            json.dumps(sig_s.get('reasons', [])),
+            json.dumps(sig_s.get('indicators', {})),
+            sig_s['timestamp'],
+            sig_s.get('candleTime', 0),
+            round(float(ml_score), 4),
             1 if ml_blocked else 0,
-            ml_threshold,
+            float(ml_threshold),
             'PENDING',
         ))
         conn.commit()
     except Exception as e:
-        log.debug(f'save_raw_signal error: {e}')
+        log.warning(f'save_raw_signal error: {e}')
     finally:
         conn.close()
 
@@ -238,10 +253,10 @@ def process_candle(pair: str, tf: str):
     is_bullish = _btc_cache.get('bullish', False)
     mode       = 'long' if is_bullish else 'short'
 
-    # Stale guard — only process candles from last 1 period
+    # Stale guard — allow up to 2 candle periods (collector scans every 5 min)
     tf_secs = {'1h': 3600, '4h': 14400, '6h': 21600}.get(tf, 3600)
     latest_ct = candles[-1]['time']
-    if time.time() - latest_ct > tf_secs:
+    if time.time() - latest_ct > 2 * tf_secs:
         return
 
     all_raw: List[dict] = []
