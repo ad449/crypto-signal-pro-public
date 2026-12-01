@@ -61,3 +61,6 @@ vercel-site/*.png
 
 # ── Page key ──────────────────────────────────────────────────────────────────
 src/pagekey
+
+# ── Candle snapshots (pushed to candle-data branch separately) ────────────────
+python-engine/candle_snapshots/
