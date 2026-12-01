@@ -48,3 +48,16 @@ Thumbs.db
 *.deb
 google-chrome-stable_current_amd64.deb
 update-server/releases/
+
+# ── Backtest outputs & temp files ─────────────────────────────────────────────
+python-engine/backtest_results.txt
+python-engine/backtest_momentum_results.txt
+
+# ── Screenshot assets ─────────────────────────────────────────────────────────
+src/assets/images/
+
+# ── Vercel social images ──────────────────────────────────────────────────────
+vercel-site/*.png
+
+# ── Page key ──────────────────────────────────────────────────────────────────
+src/pagekey

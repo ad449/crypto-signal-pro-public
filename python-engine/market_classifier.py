@@ -96,9 +96,16 @@ def classify_market(btc_cache: dict, candle_store: dict) -> dict:
     """
     now = time.time()
 
-    # Return cached if still fresh
+    # Return cached if still fresh AND candle store hasn't grown significantly
     if _cache["result"] and (now - _cache["computed_at"]) < _CACHE_TTL:
-        return _cache["result"]
+        # Also invalidate if candle store has grown by >20% since last compute
+        # This handles engine startup where cache is computed with empty store
+        last_candles = _cache.get("candle_count", 0)
+        current_candles = len(candle_store)
+        if last_candles > 0 and current_candles > last_candles * 1.2:
+            _cache["computed_at"] = 0  # force recompute
+        else:
+            return _cache["result"]
 
     try:
         result = _compute(btc_cache, candle_store)
@@ -106,8 +113,9 @@ def classify_market(btc_cache: dict, candle_store: dict) -> dict:
         log.warning(f"[MarketClassifier] compute failed: {e}")
         result = _fallback(btc_cache)
 
-    _cache["result"]      = result
-    _cache["computed_at"] = now
+    _cache["result"]       = result
+    _cache["computed_at"]  = now
+    _cache["candle_count"] = len(candle_store)
     return result
 
 
@@ -292,9 +300,12 @@ def _compute(btc_cache: dict, candle_store: dict) -> dict:
         "what_it_means":    meta["meaning"],
 
         # BTC state — cast to plain Python types (numpy types break FastAPI JSON)
+        # active_mode reflects the CLASSIFIER regime, not the BTC daily EMA gate
+        # The engine runs strategies based on btc_trend_cache['bullish'] separately
         "bullish":          bool(bullish),
         "market_trend":     "bullish" if bullish else "bearish",
         "active_mode":      "LONG" if bullish else "SHORT",
+        "engine_mode":      "LONG" if bullish else "SHORT",   # what strategies are firing
         "btc_price":        float(round(btc_price, 2)),
 
         # Key numbers shown in UI

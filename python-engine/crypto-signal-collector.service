@@ -1,0 +1,21 @@
+[Unit]
+Description=Crypto Signal Data Collector (pre-ML signal capture)
+After=network.target crypto-signal-engine.service
+Wants=crypto-signal-engine.service
+
+[Service]
+Type=simple
+User=adveeha
+WorkingDirectory=/media/adveeha/ad2/extention/python-engine
+ExecStartPre=/bin/bash -c 'fuser -k 8733/tcp 2>/dev/null; sleep 1; true'
+ExecStart=/usr/bin/python3 /media/adveeha/ad2/extention/python-engine/data_collector.py
+Restart=always
+RestartSec=10
+StartLimitBurst=10
+StartLimitIntervalSec=120
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=crypto-collector
+
+[Install]
+WantedBy=multi-user.target

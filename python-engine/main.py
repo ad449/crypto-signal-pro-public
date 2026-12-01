@@ -21,6 +21,7 @@ import logging
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import aiohttp
@@ -37,8 +38,8 @@ from db import (init_db, save_signal, get_recent_signals,
 from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DISTANCE_R
 from strategy_ema_pullback import compute_ema_pullback_signals
 from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
-from strategy_candle_reversal import compute_candle_reversal
-from strategy_30m import compute_30m_signals
+from strategy_pump_reversal import compute_pump_reversal_signals
+from strategy_mtf_short import compute_mtf_short_signals
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # $200 paper account with real Binance prices, $10 margin × 5x leverage per trade.
@@ -187,8 +188,8 @@ PROFITABLE_PAIRS = [
 PAIRS: List[str] = []
 
 # Best timeframes from 7-day backtest (4h=82% WR, 6h=80.5%, 15m=71%, 30m=66%)
-# Drop 1h (58.8%) and 1d (33%)
-TIMEFRAMES = ['15m', '30m', '4h', '6h']  # 1h removed — live data: 14.3% WR, -5.1R net
+# 1h added back for Pump Reversal strategy only (not for EMA pullback/RSI)
+TIMEFRAMES = ['15m', '1h', '4h', '6h']  # 30m removed (19% WR, -0.43R EV in 3-month backtest)
 
 # Minimum confidence — live data proves two distinct dead zones:
 # 65-70%:  0% WR (0W/2L)   — too low confidence
@@ -566,6 +567,123 @@ def get_signal(signal_id: str):
 @app.get("/performance")
 def get_performance():
     return get_performance_stats()
+
+
+# ── Data Collector proxy endpoints ────────────────────────────────────────────
+# These forward to the data collector (port 8733) so the extension only needs
+# to know about port 8732.  Falls back to local DB query if collector is down.
+
+@app.get("/raw-signals")
+async def proxy_raw_signals(limit: int = 50, blocked_only: bool = False, strategy: str = ''):
+    """
+    Pre-ML signals from the data collector.
+    Shows every signal that passed strategy gates regardless of ML score.
+    """
+    import sqlite3 as _sq
+    DB = Path(__file__).parent / 'signals.db'
+    try:
+        conn = _sq.connect(DB)
+        conn.row_factory = _sq.Row
+        q = 'SELECT * FROM raw_signals WHERE 1=1'
+        params: list = []
+        if blocked_only:
+            q += ' AND ml_blocked=1'
+        if strategy:
+            q += ' AND strategy=?'
+            params.append(strategy)
+        q += ' ORDER BY timestamp DESC LIMIT ?'
+        params.append(limit)
+        rows = [dict(r) for r in conn.execute(q, params).fetchall()]
+        conn.close()
+        for r in rows:
+            try:   r['reasons']    = json.loads(r['reasons'])
+            except: pass
+            try:   r['indicators'] = json.loads(r['indicators'])
+            except: pass
+        return {'signals': rows, 'count': len(rows), 'source': 'raw_signals'}
+    except Exception as e:
+        return {'signals': [], 'count': 0, 'error': str(e), 'note': 'raw_signals table not yet created — start the data collector first'}
+
+@app.get("/compare")
+async def proxy_compare():
+    """
+    Side-by-side ML vs no-ML performance.
+    Shows how many signals ML is blocking and what their outcomes are.
+    """
+    import sqlite3 as _sq
+    DB = Path(__file__).parent / 'signals.db'
+
+    def stats(rows, label):
+        wins    = sum(1 for r in rows if r.get('status') in ('WIN',  'TP_HIT'))
+        losses  = sum(1 for r in rows if r.get('status') in ('LOSS', 'SL_HIT'))
+        pending = sum(1 for r in rows if r.get('status') == 'PENDING')
+        invalid = sum(1 for r in rows if r.get('status') == 'INVALID')
+        total   = len(rows)
+        wr      = wins / max(wins + losses, 1) * 100
+        return {
+            'label': label, 'total': total,
+            'wins': wins, 'losses': losses, 'pending': pending, 'invalid': invalid,
+            'wr_pct': round(wr, 1),
+        }
+
+    result = {
+        'ml_approved':   {'label': 'ML Approved', 'total': 0},
+        'raw_all':       {'label': 'All pre-ML',  'total': 0},
+        'raw_blocked':   {'label': 'ML Blocked',  'total': 0},
+        'raw_passed':    {'label': 'ML Passed',   'total': 0},
+        'by_strategy':   {},
+        'ml_block_rate': 0,
+        'note':          '',
+    }
+
+    try:
+        conn = _sq.connect(DB)
+        conn.row_factory = _sq.Row
+
+        # Main engine signals (ML approved)
+        ml_rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM signals WHERE status != 'INVALID' ORDER BY timestamp DESC LIMIT 500"
+        ).fetchall()]
+        result['ml_approved'] = stats(ml_rows, 'ML Approved (main engine)')
+
+        # Raw signals table
+        try:
+            raw_rows = [dict(r) for r in conn.execute(
+                'SELECT * FROM raw_signals ORDER BY timestamp DESC LIMIT 1000'
+            ).fetchall()]
+            blocked = [r for r in raw_rows if r.get('ml_blocked')]
+            passed  = [r for r in raw_rows if not r.get('ml_blocked')]
+            result['raw_all']     = stats(raw_rows, 'All pre-ML signals')
+            result['raw_blocked'] = stats(blocked,  'ML Blocked signals')
+            result['raw_passed']  = stats(passed,   'ML Passed signals')
+
+            # Block rate
+            total_raw = len(raw_rows)
+            result['ml_block_rate'] = round(len(blocked) / max(total_raw, 1) * 100, 1)
+            result['ml_pass_rate']  = round(len(passed)  / max(total_raw, 1) * 100, 1)
+
+            # By strategy breakdown
+            from collections import defaultdict as _dd
+            by_strat = _dd(lambda: {'raw': 0, 'blocked': 0, 'passed': 0})
+            for r in raw_rows:
+                st = r.get('strategy', 'UNKNOWN')
+                by_strat[st]['raw'] += 1
+                if r.get('ml_blocked'):
+                    by_strat[st]['blocked'] += 1
+                else:
+                    by_strat[st]['passed'] += 1
+            result['by_strategy'] = dict(by_strat)
+
+        except _sq.OperationalError:
+            result['note'] = 'raw_signals table not yet created — start the data collector first'
+
+        conn.close()
+
+    except Exception as e:
+        result['error'] = str(e)
+
+    result['timestamp'] = int(time.time() * 1000)
+    return result
 
 
 @app.post("/cleanup")
@@ -1509,9 +1627,9 @@ async def run_analysis(pair: str, tf: str):
                         continue
                     last_signal[pb_key] = pb['candleTime']
 
-                    # Replay-burst guard: 4 candle periods
+                    # Stale guard: max 1 candle period — no stale signals
                     tf_secs_pb = {'1h':3600,'4h':14400,'6h':21600}.get(tf, 3600)
-                    if time.time() - pb['candleTime'] > 4 * tf_secs_pb:
+                    if time.time() - pb['candleTime'] > 1 * tf_secs_pb:
                         log.debug(f"[EMA PB STALE] {pair} {tf} candle {pb['candleTime']} is old — skip replay burst")
                         continue
 
@@ -1552,50 +1670,10 @@ async def run_analysis(pair: str, tf: str):
             except Exception as pe2:
                 log.debug(f"EMA pullback error {pair} {tf}: {pe2}")
 
-        # ── Candle Reversal — bullish patterns in oversold zone ───────────────
-        # RSI 28-38 + PKT 19-23 + Bear/Mixed EMA + Hammer/Engulfing etc.
-        # Backtest: 63.6% WR | +101R | 5 signals/day in PKT window
-        # Candle Reversal — 4h/6h only (1h blocked: 25% WR live data, same noise as small TFs)
-        if tf in ('4h', '6h'):
-            try:
-                cr_sigs = compute_candle_reversal(candles, pair, tf, btc_mode=mode)
-                for cr in cr_sigs:
-                    # Dedup: 6-hour window per pair+TF
-                    six_h   = cr['candleTime'] // (6 * 3600)
-                    cr_key  = f"cr_{pair}_{tf}_{six_h}"
-                    if cr_key in last_signal:
-                        continue
-                    last_signal[cr_key] = cr['candleTime']
-
-                    # Stale guard — 4 candle periods (same as RSI guard)
-                    tf_secs_cr = {'1h':3600,'4h':14400,'6h':21600}.get(tf, 3600)
-                    if time.time() - cr['candleTime'] > 4 * tf_secs_cr:
-                        continue
-
-                    # Mutual exclusion — same TF only, 12h window
-                    opp_key = f"{pair}_{tf}_SHORT"
-                    if cr['candleTime'] - last_signal.get(opp_key, 0) < 12 * 3600:
-                        continue
-
-                    # ML score
-                    _, ml_score, _ = is_signal_approved(cr)
-                    cr['ml_score'] = round(ml_score, 3)
-                    cr['indicators']['ml_score'] = round(ml_score, 3)
-                    if ml_score < 0.44:
-                        log.debug(f"[ML BLOCK] Candle Rev {pair} {tf} score={ml_score:.3f}")
-                        continue
-
-                    save_signal(cr)
-                    _notify_bot(cr)
-                    _alert_signal(cr, pair, tf)
-                    log.info(
-                        f"[CANDLE REV] LONG {pair} {tf} | "
-                        f"Conf:{cr['confidence']}% {cr['tier']} | "
-                        f"Entry:${cr['entry']:,.4f} | R:R 1:{cr['riskReward']} | "
-                        f"Patterns:{cr['indicators'].get('patterns',[][:2])}"
-                    )
-            except Exception as ce:
-                log.debug(f"Candle reversal error {pair} {tf}: {ce}")
+        # ── Candle Reversal — DISABLED ────────────────────────────────────────
+        # 3-month backtest: 12% WR, -0.64R EV on 4h/6h (528 signals, Oct-Nov)
+        # Fired incorrectly: RSI=50 (outside 25-45), volume 0.19×, stale candles
+        # Removed 2026-11-30
 
         # ── EMA Bear Pullback — SHORT signals in trending bear markets (6h only) ──
         # Backtest: 77.1% WR on EMA21 touch + full bear stack + MACD neg (6h)
@@ -1616,9 +1694,9 @@ async def run_analysis(pair: str, tf: str):
                     bear_key = f"bear_{pair}_{tf}_{six_h}"
                     if bear_key in last_signal: continue
                     last_signal[bear_key] = bs['candleTime']
-                    # Stale guard
+                    # Stale guard: max 1 candle period
                     tf_s_b = {'4h': 14400, '6h': 21600}[tf]
-                    if time.time() - bs['candleTime'] > 4 * tf_s_b: continue
+                    if time.time() - bs['candleTime'] > 1 * tf_s_b: continue
                     # ML score
                     ml_thresh_b = ML_THRESH.get(tf, 0.56)   # Bear PB: same raised threshold
                     _, ml_score_b, _ = is_signal_approved(bs)
@@ -1643,41 +1721,84 @@ async def run_analysis(pair: str, tf: str):
             except Exception as bpe:
                 log.debug(f"Bear pullback error {pair} {tf}: {bpe}")
 
-        # ── 30m EMA Pullback — both SHORT (bear) and LONG (bull) ─────────────
-        # Backtest: 69.6% WR | +8.49R | PF=2.13 (25 pairs, 2 months)
-        # RSI sweet spot: 47-54 (100% WR in backtest)
-        # Only fires on 30m candles
-        if tf == '30m':
+        # ── Pump Exhaustion SHORT — first red 4h candle after 30%+ pump ────────
+        # Backtest (61 signals, Oct-Nov cache): 49% WR @ RR 1:1.5 = +0.28R EV ✅
+        # Entry: first big red 4h candle (body>3%) after pump≥30% with RSI≥65
+        # SL: above red candle open, TP: 1.5× SL distance below entry
+        if tf == '4h':
             try:
-                sigs_30m = compute_30m_signals(candles, pair, tf, btc_bearish=not is_bullish)
-                for s30 in sigs_30m:
-                    if s30.get('confidence', 0) < MIN_CONFIDENCE: continue
-                    # Dedup: once per 6-candle window (3 hours on 30m)
-                    six_bkt  = s30['candleTime'] // (6 * 1800)
-                    s30_key  = f"30m_{pair}_{s30['type']}_{six_bkt}"
-                    if s30_key in last_signal: continue
-                    last_signal[s30_key] = s30['candleTime']
-                    # Stale guard: max 4 candle periods old (2 hours)
-                    if time.time() - s30['candleTime'] > 4 * 1800: continue
+                pump_sigs = compute_pump_reversal_signals(candles, pair, '4h')
+                for ps in pump_sigs:
+                    if ps.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    # Dedup: once per 24h window
+                    day_bkt  = ps['candleTime'] // (24 * 3600)
+                    pump_key = f"pump_{pair}_{day_bkt}"
+                    if pump_key in last_signal: continue
+                    last_signal[pump_key] = ps['candleTime']
+                    # Stale guard: max 1 candle period (4h signal)
+                    if time.time() - ps['candleTime'] > 1 * 14400: continue
                     # ML score
-                    ml_thresh_30 = ML_THRESH.get('30m', 0.57)
-                    _, ml_score_30, _ = is_signal_approved(s30)
-                    s30['ml_score'] = round(ml_score_30, 3)
-                    s30['indicators']['ml_score'] = round(ml_score_30, 3)
-                    if ml_score_30 < ml_thresh_30:
-                        log.debug(f"[ML BLOCK] 30m {s30['type']} {pair} score={ml_score_30:.3f}")
+                    _, ml_score_p, _ = is_signal_approved(ps)
+                    ps['ml_score'] = round(ml_score_p, 3)
+                    ps['indicators']['ml_score'] = round(ml_score_p, 3)
+                    if ml_score_p < 0.44:
+                        log.debug(f"[ML BLOCK] PUMP EX {pair} score={ml_score_p:.3f}")
                         continue
-                    save_signal(s30)
-                    _notify_bot(s30)
-                    _alert_signal(s30, pair, tf)
+                    save_signal(ps)
+                    _notify_bot(ps)
+                    _alert_signal(ps, pair, tf)
                     log.info(
-                        f"[30M] {s30['type']} {pair} | "
-                        f"Setup:{s30.get('setup_type')} | Conf:{s30['confidence']}% {s30['tier']} | "
-                        f"Entry:${s30['entry']:,.5g} | R:R 1:{s30['riskReward']} | "
-                        f"RSI:{s30['indicators'].get('rsi',0):.1f}"
+                        f"[PUMP EX] SHORT {pair} 4h | "
+                        f"Pump:{ps['indicators']['pump_pct_24h']:+.0f}% | "
+                        f"Body:{ps['indicators']['body_pct']:.1f}% | "
+                        f"Conf:{ps['confidence']}% {ps['tier']} | "
+                        f"Entry:${ps['entry']:,.4f} | R:R 1:{ps['riskReward']}"
                     )
-            except Exception as e30:
-                log.debug(f"30m strategy error {pair}: {e30}")
+            except Exception as epe:
+                log.debug(f"Pump exhaustion error {pair} {tf}: {epe}")
+
+        # ── MTF SHORT — 4h bear trend + 1h EMA21 bounce entry ────────────────
+        # 3-month backtest: 85-94% conf = 44% WR +0.31R EV ✅
+        #                   ≥95% conf   = 11-17% WR -0.49R EV ❌ (blocked)
+        if tf == '1h':
+            try:
+                candles_4h = candle_store.get(f"{pair}_4h", [])
+                if len(candles_4h) >= 60:
+                    mtf_sigs = compute_mtf_short_signals(candles, candles_4h, pair)
+                    for ms in mtf_sigs:
+                        conf = ms.get('confidence', 0)
+                        if conf < MIN_CONFIDENCE: continue
+                        # Block ≥95% — 3-month backtest: WR collapses to 11-17% above 95
+                        if conf >= 95:
+                            log.debug(f"[CONF BLOCK] MTF SHORT {pair} conf={conf}% ≥95 — blocked")
+                            continue
+                        # Dedup: once per 4h window
+                        four_h   = ms['candleTime'] // (4 * 3600)
+                        mtf_key  = f"mtf_{pair}_{four_h}"
+                        if mtf_key in last_signal: continue
+                        last_signal[mtf_key] = ms['candleTime']
+                        # Stale guard: max 1 candle period (1h signal)
+                        if time.time() - ms['candleTime'] > 1 * 3600: continue
+                        # ML score
+                        _, ml_score_m, _ = is_signal_approved(ms)
+                        ms['ml_score'] = round(ml_score_m, 3)
+                        ms['indicators']['ml_score'] = round(ml_score_m, 3)
+                        if ml_score_m < 0.44:
+                            log.debug(f"[ML BLOCK] MTF SHORT {pair} score={ml_score_m:.3f}")
+                            continue
+                        save_signal(ms)
+                        _notify_bot(ms)
+                        _alert_signal(ms, pair, tf)
+                        log.info(
+                            f"[MTF SHORT] {pair} 1h|4h | "
+                            f"RSI1h:{ms['indicators']['rsi_1h']:.0f} "
+                            f"RSI4h:{ms['indicators']['rsi_4h_val']:.0f} "
+                            f"ADX:{ms['indicators']['adx_4h']:.0f} | "
+                            f"Conf:{ms['confidence']}% {ms['tier']} | "
+                            f"Entry:${ms['entry']:,.4f} | R:R 1:{ms['riskReward']}"
+                        )
+            except Exception as emtf:
+                log.debug(f"MTF short error {pair} {tf}: {emtf}")
 
     except Exception as e:
         log.error(f"Analysis error {pair} {tf}: {e}")
