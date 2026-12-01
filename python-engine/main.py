@@ -635,6 +635,8 @@ def get_spikes(limit: int = 20):
         return {'signals': [], 'count': 0, 'error': str(e),
                 'strategy': 'VOLUME_SPIKE_PUMP',
                 'backtest': {'wr': 66.7, 'ev': '+0.907%', 'signals': 381, 'days': 44}}
+
+@app.get("/compare")
 async def proxy_compare():
     """
     Side-by-side ML vs no-ML performance.
