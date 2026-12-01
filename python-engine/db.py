@@ -228,7 +228,7 @@ def update_signal_outcome(sig_id: str, status: str,
                 pass
 
 
-BACKTEST_SOURCES = ('backtest', 'bt_pattern', 'backtest_good', 'backtest_ema', 'backtest_seed', 'test')
+BACKTEST_SOURCES = ('backtest', 'bt_pattern', 'backtest_good', 'backtest_ema', 'backtest_seed', 'test', 'pattern')
 
 
 def _is_live(source: str | None) -> bool:

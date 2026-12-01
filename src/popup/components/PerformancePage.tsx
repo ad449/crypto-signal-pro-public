@@ -338,6 +338,7 @@ export default function PerformancePage() {
   const [demo, setDemo]               = useState<any>(null);
   const [loading, setLoading]         = useState(true);
   const [error, setError]             = useState("");
+  const [collectorOnline, setCollectorOnline] = useState(false);
   const [lastRefresh, setLastRefresh] = useState(0);
 
   const load = useCallback(async () => {
@@ -349,6 +350,12 @@ export default function PerformancePage() {
         fetch(`${ENGINE_URL}/raw-signals?limit=50`, { signal: AbortSignal.timeout(5000) }),
         fetch(`${ENGINE_URL}/live-account`, { signal: AbortSignal.timeout(5000) }),
       ]);
+
+      // Check if data collector is running (port 8733)
+      try {
+        const cr = await fetch("http://localhost:8733/health", { signal: AbortSignal.timeout(2000) });
+        setCollectorOnline(cr.ok);
+      } catch { setCollectorOnline(false); }
 
       // ML-approved signals from /performance
       if (perfResp.status === "fulfilled" && perfResp.value.ok) {
@@ -516,8 +523,22 @@ export default function PerformancePage() {
               <div className="card">
                 <div className="card-title">ML Filter Breakdown</div>
                 <div className="empty-state">
-                  Data collector not running yet<br />
-                  <span style={{ fontSize: 11, marginTop: 6, display: "block" }}>Start: <code>sudo systemctl start crypto-signal-collector</code></span>
+                  {collectorOnline ? (
+                    <>
+                      ✅ Data collector is running<br />
+                      <span style={{ fontSize: 11, marginTop: 6, display: "block", color: "#8b949e" }}>
+                        Waiting for first pre-ML signal to be captured.<br />
+                        Signals fire when strategies detect setups on 15m/1h/4h/6h candle closes.
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      ⚠️ Data collector offline<br />
+                      <span style={{ fontSize: 11, marginTop: 6, display: "block" }}>
+                        Run: <code>sudo systemctl start crypto-signal-collector</code>
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
             )}
