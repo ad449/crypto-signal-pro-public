@@ -2143,8 +2143,11 @@ async def binance_websocket():
                                 tasks_rc = [_fetch_missed_candles(session, p, t) for p, t in missed_pairs]
                                 await asyncio.gather(*tasks_rc, return_exceptions=True)
 
-                    # Health checker: detects stall if no message for 30 min
-                    async def _chunk_health_checker():
+                    # Health checker: detects stall if no message for 30 min.
+                    # Accepts the live ws connection so it can close it on stall
+                    # (raising inside a Task would be silently dropped and never
+                    #  interrupt the outer async-for loop).
+                    async def _chunk_health_checker(ws_conn):
                         min_period_secs = 900  # 15m is the shortest TF we subscribe to
                         stall_threshold = 2 * min_period_secs  # 30 minutes without a message = stalled
                         while True:
@@ -2153,13 +2156,14 @@ async def binance_websocket():
                             if idle_secs > stall_threshold:
                                 log.warning(
                                     f"[WS Health] chunk-{chunk_idx} stalled: no message for "
-                                    f"{idle_secs/60:.1f}min — forcing reconnect"
+                                    f"{idle_secs/60:.1f}min — closing connection to force reconnect"
                                 )
-                                raise RuntimeError(f"WebSocket chunk-{chunk_idx} stalled for {idle_secs:.0f}s")
+                                await ws_conn.close()  # ends the async-for loop; outer except handles reconnect
+                                return
                             else:
                                 log.debug(f"[WS Health] chunk-{chunk_idx} alive: last msg {idle_secs:.0f}s ago")
 
-                    health_task = asyncio.create_task(_chunk_health_checker())
+                    health_task = asyncio.create_task(_chunk_health_checker(ws))
                     try:
                         async for message in ws:
                             last_msg_time[0] = time.time()
