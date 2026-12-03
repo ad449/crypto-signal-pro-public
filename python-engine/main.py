@@ -41,6 +41,8 @@ from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
 from strategy_pump_reversal import compute_pump_reversal_signals
 from strategy_volume_spike  import check_volume_spike, clear_cooldowns as _clear_spike_cooldowns
 from strategy_mtf_short import compute_mtf_short_signals
+from strategy_breakout_long import check_breakout_long, clear_cooldowns as _clear_breakout_cooldowns
+from strategy_peak_reversal import compute_peak_reversal_signals, clear_cooldowns as _clear_peak_cooldowns
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # $200 paper account with real Binance prices, $10 margin × 5x leverage per trade.
@@ -73,11 +75,54 @@ def _notify_bot(sig: dict):
         except Exception as e:
             log.warning(f"Bot callback error: {e}")
 
-    # ── Demo auto-trade: open a demo position on every qualifying signal ──────
+    # ── Demo auto-trade: ML gate before opening any position ─────────────────
+    # Strategies split into two groups:
+    #
+    #   ML-FILTERED (RSI, EMA PB, Bear PB, Pump Ex, MTF Short):
+    #     ml_score is set and was already checked before _notify_bot was called.
+    #     Only signals that passed the per-TF threshold reach here — allow demo.
+    #
+    #   NO-ML strategies (Volume Spike, Breakout LONG):
+    #     Proven positive EV in backtest (66.7% WR / 55% WR) so they fire
+    #     without an ML score. Allow demo only when confidence >= 75 —
+    #     that's their own built-in quality gate.
+    #
+    #   Pattern engine: confidence gate already applied upstream — allow demo.
+    #
+    ind      = sig.get('indicators') or {}
+    if isinstance(ind, str):
+        try:    ind = __import__('json').loads(ind)
+        except: ind = {}
+
+    strategy   = ind.get('strategy', sig.get('setup_type', ''))
+    ml_score   = ind.get('ml_score') or sig.get('ml_score')
+    conf       = sig.get('confidence', 0)
+
+    # Strategies that intentionally skip ML (proven by backtest)
+    NO_ML_STRATEGIES = {'VOLUME_SPIKE_PUMP', 'BREAKOUT_LONG'}
+
+    is_no_ml = strategy in NO_ML_STRATEGIES or (not ml_score and not strategy)
+
+    if is_no_ml:
+        # For no-ML strategies use confidence as the demo quality gate
+        demo_ok = conf >= 75
+    else:
+        # For ML-filtered strategies: ml_score was already enforced upstream,
+        # just verify it's present and positive (sanity check)
+        demo_ok = (ml_score is None) or (float(ml_score) > 0)
+
+    if not demo_ok:
+        log.debug(
+            f"[DEMO SKIP] {sig.get('pair')} {sig.get('timeframe')} "
+            f"strategy={strategy} conf={conf}% ml={ml_score} — below demo threshold"
+        )
+        return
+
     try:
         result = demo_open(sig)
         if result.get("success"):
-            log.info(f"[DEMO AUTO] {sig['type']} {sig['pair']} {sig.get('timeframe','?')} → opened")
+            log.info(f"[DEMO AUTO] {sig['type']} {sig['pair']} {sig.get('timeframe','?')} "
+                     f"strategy={strategy} conf={conf}% → opened")
         elif result.get("error"):
             log.debug(f"[DEMO AUTO] {sig['pair']} skipped: {result['error']}")
     except Exception as e:
@@ -224,6 +269,10 @@ candle_store: Dict[str, List[dict]] = {}
 _ip_cache: dict = {"ip": "", "ts": 0}  # cache public IP — refreshed every 5 min
 # Signal dedup: {pair_tf_type: last_candle_time}
 last_signal: Dict[str, int] = {}
+
+# Pair-removal cooldown: {pair: last_removal_timestamp}
+# Prevents flapping when a pair briefly crosses below EMA200 and back
+_pair_removal_time: Dict[str, float] = {}
 
 # ── FastAPI app ───────────────────────────────────────────────────────────────
 
@@ -1016,8 +1065,22 @@ async def screen_pairs_by_ema200(session: aiohttp.ClientSession) -> List[str]:
     # Step 1 — get live futures universe
     _futures_universe = await fetch_futures_universe(session)
     if not _futures_universe:
-        log.warning("Futures universe empty — falling back to PROFITABLE_PAIRS")
-        _futures_universe = PROFITABLE_PAIRS[:]
+        # DNS failed — use pairs from the candle cache as the universe
+        db_pairs = []
+        try:
+            import sqlite3 as _sq
+            _conn = _sq.connect(str(Path(__file__).parent / 'signals.db'))
+            _rows = _conn.execute("SELECT DISTINCT SUBSTR(key, 1, LENGTH(key)-4) FROM candle_cache WHERE key LIKE '%_4h'").fetchall()
+            _conn.close()
+            db_pairs = [r[0] for r in _rows if r[0] and 'USDC' not in r[0] and 'BUSD' not in r[0] and 'USD1' not in r[0]]
+        except Exception:
+            pass
+        if db_pairs:
+            log.warning(f"Futures universe empty — falling back to {len(db_pairs)} cached DB pairs")
+            _futures_universe = db_pairs
+        else:
+            log.warning("Futures universe empty — falling back to PROFITABLE_PAIRS")
+            _futures_universe = PROFITABLE_PAIRS[:]
 
     # Get current market regime to decide which direction to screen
     is_bear = not _btc_trend_cache.get('bullish', True)
@@ -1085,6 +1148,31 @@ async def screen_pairs_by_ema200(session: aiohttp.ClientSession) -> List[str]:
         await asyncio.sleep(0.2)
 
     log.info(f"Pair screen: {len(qualified)}/{len(_futures_universe)} pairs qualified (regime={regime})")
+
+    # ── Crash guard: if everything got wiped, use the cached candle pairs ─────
+    # This happens when BTC dumps hard and all coins cross below EMA200.
+    # Without this guard, engine ends up with 0 pairs and goes silent.
+    if len(qualified) == 0:
+        # Try in-memory store first, then DB cache
+        cached_pairs = list({k.rsplit('_',1)[0] for k in candle_store if '_' in k})
+        if not cached_pairs:
+            try:
+                import sqlite3 as _sq2
+                _conn2 = _sq2.connect(str(Path(__file__).parent / 'signals.db'))
+                _rows2 = _conn2.execute("SELECT DISTINCT SUBSTR(key,1,LENGTH(key)-4) FROM candle_cache WHERE key LIKE '%_4h'").fetchall()
+                _conn2.close()
+                cached_pairs = [r[0] for r in _rows2 if r[0]]
+            except Exception:
+                pass
+        cached_pairs = [p for p in cached_pairs
+                        if not any(s in p for s in ['USDC','TUSD','BUSD','USD1','FDUSD','DAI'])]
+        if cached_pairs:
+            log.warning(f"[PAIR SCREEN] 0 pairs qualified — using {len(cached_pairs)} cached pairs as fallback (crash/DNS mode)")
+            return cached_pairs[:350]
+        else:
+            log.warning("[PAIR SCREEN] 0 pairs qualified AND no cache — using PROFITABLE_PAIRS")
+            return PROFITABLE_PAIRS[:]
+
     return qualified
 
 # ── Data Fetching ─────────────────────────────────────────────────────────────
@@ -1428,7 +1516,42 @@ async def update_btc_trend():
             log.debug(f"[BTC TREND] Regime={regime} {'🟢' if bullish else '🔴'} | {reason}")
 
     except Exception as e:
-        log.warning(f"BTC trend check failed: {e}")
+        log.warning(f"BTC trend check failed: {e!r}")
+        # Attempt offline fallback using cached BTCUSDT_4h candles
+        try:
+            btc4h = candle_store.get('BTCUSDT_4h', [])
+            if len(btc4h) >= 60:
+                _c4h = np.array([c['close'] for c in btc4h], dtype=np.float64)
+                _h4h = np.array([c['high']  for c in btc4h], dtype=np.float64)
+                _l4h = np.array([c['low']   for c in btc4h], dtype=np.float64)
+                _e20_offline = talib.EMA(_c4h, 20)[-1]
+                _e50_offline = talib.EMA(_c4h, 50)[-1]
+                _btc_now_offline = float(_c4h[-1])
+                _offline_bullish = (_btc_now_offline > _e20_offline * 1.015 and
+                                    _btc_now_offline > _e50_offline)
+                # Extend TTL so engine does not spin on network failure
+                _btc_trend_cache['checked_at'] = time.time() - _BTC_TREND_TTL + 300  # re-check in 5 min
+                _btc_trend_cache['bullish']    = _offline_bullish
+                _btc_trend_cache['reason']     = (
+                    f"OFFLINE FALLBACK: BTC ${_btc_now_offline:,.0f} vs "
+                    f"EMA20=${_e20_offline:,.0f} EMA50=${_e50_offline:,.0f} "
+                    f"({'bullish' if _offline_bullish else 'bearish'}) — using cached candles"
+                )
+                log.warning(
+                    f"[BTC TREND] Network failed — using cached BTCUSDT_4h candles: "
+                    f"{_btc_trend_cache['reason']}"
+                )
+            else:
+                # Not enough cached candles — extend TTL to avoid spinning, keep last known state
+                _btc_trend_cache['checked_at'] = time.time() - _BTC_TREND_TTL + 300
+                log.warning(
+                    f"[BTC TREND] Network failed and no BTCUSDT_4h cache — "
+                    f"extending TTL, keeping last known state: "
+                    f"bullish={_btc_trend_cache.get('bullish','unknown')}"
+                )
+        except Exception as _offline_e:
+            log.warning(f"[BTC TREND] Offline fallback also failed: {_offline_e!r}")
+            _btc_trend_cache['checked_at'] = time.time() - _BTC_TREND_TTL + 300
 
 
 def _alert_signal(sig: dict, pair: str, tf: str):
@@ -1825,6 +1948,46 @@ async def run_analysis(pair: str, tf: str):
             except Exception as epe:
                 log.debug(f"Pump exhaustion error {pair} {tf}: {epe}")
 
+        # ── Peak Reversal SHORT — shooting-star top + red reversal candle ──────
+        # Backtest (44 days, 353 pairs, 4h): 122 signals, 60.3% WR, +0.508R EV
+        # Catches smaller pumps (10-30%) that Pump Exhaustion misses.
+        # Key gate: previous candle upper wick ≥ 3% + RSI ≥ 65 at peak
+        if tf == '4h':
+            try:
+                peak_sigs = compute_peak_reversal_signals(candles, pair, '4h')
+                for ps in peak_sigs:
+                    if ps.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    # Dedup: once per 24h window
+                    day_bkt   = ps['candleTime'] // (24 * 3600)
+                    peak_key  = f"peak_{pair}_{day_bkt}"
+                    if peak_key in last_signal: continue
+                    last_signal[peak_key] = ps['candleTime']
+                    # Stale guard: max 1 candle period
+                    if time.time() - ps['candleTime'] > 1 * 14400: continue
+                    # ML score
+                    _, ml_score_pk, _ = is_signal_approved(ps)
+                    ps['ml_score'] = round(ml_score_pk, 3)
+                    ps['indicators']['ml_score'] = round(ml_score_pk, 3)
+                    ml_thresh_pk = 0.44   # same as pump exhaustion
+                    if ml_score_pk < ml_thresh_pk:
+                        log.debug(f"[ML BLOCK] PEAK REV {pair} score={ml_score_pk:.3f}")
+                        continue
+                    save_signal(ps)
+                    _notify_bot(ps)
+                    _alert_signal(ps, pair, '4h')
+                    log.info(
+                        f"[PEAK REV] SHORT {pair} 4h | "
+                        f"drop={ps['indicators']['drop_from_peak_pct']:.1f}% | "
+                        f"wick={ps['indicators']['prev_wick_pct']:.1f}% | "
+                        f"peakRSI={ps['indicators']['peak_rsi']:.0f} | "
+                        f"body={ps['indicators']['body_pct']:.1f}% | "
+                        f"vol={ps['indicators']['vol_ratio']:.1f}× | "
+                        f"conf={ps['confidence']}% {ps['tier']} | "
+                        f"Entry:${ps['entry']:,.4f} | R:R 1:{ps['riskReward']}"
+                    )
+            except Exception as epk:
+                log.debug(f"Peak reversal error {pair} {tf}: {epk}")
+
         # ── MTF SHORT — 4h bear trend + 1h EMA21 bounce entry ────────────────
         # 3-month backtest: 85-94% conf = 44% WR +0.31R EV ✅
         #                   ≥95% conf   = 11-17% WR -0.49R EV ❌ (blocked)
@@ -1867,6 +2030,33 @@ async def run_analysis(pair: str, tf: str):
                         )
             except Exception as emtf:
                 log.debug(f"MTF short error {pair} {tf}: {emtf}")
+
+        # ── Breakout LONG (1h) — resistance break + volume ────────────────────
+        # Backtest: 52.0% WR, +0.387R EV (RSI 55-70, vol≥2.5×, body≥2%)
+        # Fires on 1h close — no ML filter
+        if tf == '1h':
+            try:
+                bk1h = check_breakout_long(candles, pair, '1h')
+                if bk1h:
+                    # Dedup: once per 2h window
+                    bk_key = f"bk1h_{pair}_{bk1h['candleTime'] // 7200}"
+                    if bk_key not in last_signal:
+                        last_signal[bk_key] = bk1h['candleTime']
+                        # Stale guard: max 1 candle period (1h)
+                        if time.time() - bk1h['candleTime'] <= 3600:
+                            save_signal(bk1h)
+                            _notify_bot(bk1h)
+                            _alert_signal(bk1h, pair, '1h')
+                            log.info(
+                                f"[BK LONG] {pair} 1h | "
+                                f"brk={bk1h['indicators']['breakout_pct']:+.2f}% | "
+                                f"vol={bk1h['indicators']['vol_mult']:.1f}× | "
+                                f"RSI={bk1h['indicators']['rsi']:.0f} | "
+                                f"conf={bk1h['confidence']}% {bk1h['tier']} | "
+                                f"Entry:${bk1h['entry']:,.4f} | R:R 1:{bk1h['riskReward']}"
+                            )
+            except Exception as ebk:
+                log.debug(f"Breakout long 1h error {pair} {tf}: {ebk}")
 
     except Exception as e:
         log.error(f"Analysis error {pair} {tf}: {e}")
@@ -1916,7 +2106,7 @@ async def binance_websocket():
     async def _connect_chunk(stream_list: list, chunk_idx: int):
         """Maintain a single WebSocket connection for a slice of streams."""
         fail_count   = 0
-        last_msg_at  = time.time()
+        last_msg_time = [time.time()]  # mutable container for closure sharing with health checker
 
         while True:
             url = "wss://stream.binance.com:9443/stream?streams=" + "/".join(stream_list)
@@ -1934,7 +2124,7 @@ async def binance_websocket():
                 ) as ws:
                     log.info(f"WebSocket chunk-{chunk_idx} connected ✓")
                     fail_count  = 0       # reset on successful connect
-                    last_msg_at = time.time()
+                    last_msg_time[0] = time.time()
 
                     # On reconnect: fetch missed candles for all pairs in this chunk
                     if fail_count == 0:
@@ -1953,58 +2143,106 @@ async def binance_websocket():
                                 tasks_rc = [_fetch_missed_candles(session, p, t) for p, t in missed_pairs]
                                 await asyncio.gather(*tasks_rc, return_exceptions=True)
 
-                    async for message in ws:
-                        last_msg_at = time.time()
+                    # Health checker: detects stall if no message for 30 min
+                    async def _chunk_health_checker():
+                        min_period_secs = 900  # 15m is the shortest TF we subscribe to
+                        stall_threshold = 2 * min_period_secs  # 30 minutes without a message = stalled
+                        while True:
+                            await asyncio.sleep(300)  # check every 5 minutes
+                            idle_secs = time.time() - last_msg_time[0]
+                            if idle_secs > stall_threshold:
+                                log.warning(
+                                    f"[WS Health] chunk-{chunk_idx} stalled: no message for "
+                                    f"{idle_secs/60:.1f}min — forcing reconnect"
+                                )
+                                raise RuntimeError(f"WebSocket chunk-{chunk_idx} stalled for {idle_secs:.0f}s")
+                            else:
+                                log.debug(f"[WS Health] chunk-{chunk_idx} alive: last msg {idle_secs:.0f}s ago")
+
+                    health_task = asyncio.create_task(_chunk_health_checker())
+                    try:
+                        async for message in ws:
+                            last_msg_time[0] = time.time()
+                            try:
+                                msg  = json.loads(message)
+                                k    = msg['data']['k']
+                                pair     = k['s']
+                                interval = k['i']
+                                tf = next((t for t, b in TF_TO_BINANCE.items()
+                                           if b == interval and t in TIMEFRAMES), None)
+                                if not tf:
+                                    continue
+
+                                candle = {
+                                    'time':   int(k['t']) // 1000,
+                                    'open':   float(k['o']),
+                                    'high':   float(k['h']),
+                                    'low':    float(k['l']),
+                                    'close':  float(k['c']),
+                                    'volume': float(k['v']),
+                                }
+                                is_new = update_candle(pair, tf, candle)
+
+                                if k['x'] or is_new:
+                                    asyncio.create_task(run_analysis(pair, tf))
+                                    if k['x']:
+                                        realtime_ema200_check(pair, tf)
+                                        # ── Volume Spike LONG — fires on 15m close ──
+                                        # Backtest: 66.7% WR, +0.907% EV (body≥2.5%, vol≥7×)
+                                        # No ML filter — fires directly
+                                        if tf == '15m':
+                                            try:
+                                                _candles = candle_store.get(f"{pair}_15m", [])
+                                                spike = check_volume_spike(_candles, pair, '15m')
+                                                if spike:
+                                                    # Dedup via save_signal (checks candle_time window)
+                                                    save_signal(spike)
+                                                    _notify_bot(spike)
+                                                    _alert_signal(spike, pair, '15m')
+                                                    log.info(
+                                                        f"[VOL SPIKE] LONG {pair} 15m | "
+                                                        f"body={spike['indicators']['body_pct']:+.1f}% | "
+                                                        f"vol={spike['indicators']['vol_mult']:.1f}× | "
+                                                        f"conf={spike['confidence']}% | "
+                                                        f"entry=${spike['entry']:.4g} "
+                                                        f"TP=${spike['takeProfit']:.4g} "
+                                                        f"SL=${spike['stopLoss']:.4g}"
+                                                    )
+                                            except Exception as _se:
+                                                log.debug(f"Vol spike error {pair}: {_se}")
+
+                                        # ── Breakout LONG (15m) — resistance break + volume
+                                        # Backtest: 55.2% WR, +0.381R EV (RSI 55-70, vol≥2.5×)
+                                        # No ML filter — fires directly
+                                        if tf == '15m':
+                                            try:
+                                                _bk_candles = candle_store.get(f"{pair}_15m", [])
+                                                bk = check_breakout_long(_bk_candles, pair, '15m')
+                                                if bk:
+                                                    save_signal(bk)
+                                                    _notify_bot(bk)
+                                                    _alert_signal(bk, pair, '15m')
+                                                    log.info(
+                                                        f"[BK LONG] {pair} 15m | "
+                                                        f"brk={bk['indicators']['breakout_pct']:+.2f}% | "
+                                                        f"vol={bk['indicators']['vol_mult']:.1f}× | "
+                                                        f"RSI={bk['indicators']['rsi']:.0f} | "
+                                                        f"conf={bk['confidence']}% | "
+                                                        f"entry=${bk['entry']:.4g} "
+                                                        f"TP=${bk['takeProfit']:.4g} "
+                                                        f"SL=${bk['stopLoss']:.4g}"
+                                                    )
+                                            except Exception as _bke:
+                                                log.debug(f"Breakout long 15m error {pair}: {_bke}")
+
+                            except Exception as e:
+                                log.debug(f"WS chunk-{chunk_idx} message error: {e}")
+                    finally:
+                        health_task.cancel()
                         try:
-                            msg  = json.loads(message)
-                            k    = msg['data']['k']
-                            pair     = k['s']
-                            interval = k['i']
-                            tf = next((t for t, b in TF_TO_BINANCE.items()
-                                       if b == interval and t in TIMEFRAMES), None)
-                            if not tf:
-                                continue
-
-                            candle = {
-                                'time':   int(k['t']) // 1000,
-                                'open':   float(k['o']),
-                                'high':   float(k['h']),
-                                'low':    float(k['l']),
-                                'close':  float(k['c']),
-                                'volume': float(k['v']),
-                            }
-                            is_new = update_candle(pair, tf, candle)
-
-                            if k['x'] or is_new:
-                                asyncio.create_task(run_analysis(pair, tf))
-                                if k['x']:
-                                    realtime_ema200_check(pair, tf)
-                                    # ── Volume Spike LONG — fires on 15m close ──
-                                    # Backtest: 66.7% WR, +0.907% EV (body≥2.5%, vol≥7×)
-                                    # No ML filter — fires directly
-                                    if tf == '15m':
-                                        try:
-                                            _candles = candle_store.get(f"{pair}_15m", [])
-                                            spike = check_volume_spike(_candles, pair, '15m')
-                                            if spike:
-                                                # Dedup via save_signal (checks candle_time window)
-                                                save_signal(spike)
-                                                _notify_bot(spike)
-                                                _alert_signal(spike, pair, '15m')
-                                                log.info(
-                                                    f"[VOL SPIKE] LONG {pair} 15m | "
-                                                    f"body={spike['indicators']['body_pct']:+.1f}% | "
-                                                    f"vol={spike['indicators']['vol_mult']:.1f}× | "
-                                                    f"conf={spike['confidence']}% | "
-                                                    f"entry=${spike['entry']:.4g} "
-                                                    f"TP=${spike['takeProfit']:.4g} "
-                                                    f"SL=${spike['stopLoss']:.4g}"
-                                                )
-                                        except Exception as _se:
-                                            log.debug(f"Vol spike error {pair}: {_se}")
-
-                        except Exception as e:
-                            log.debug(f"WS chunk-{chunk_idx} message error: {e}")
+                            await health_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
 
             except Exception as e:
                 fail_count += 1
@@ -2081,8 +2319,18 @@ async def check_outcomes():
             tp         = row['take_profit']
             sl_orig    = row['stop_loss']
             sl_dist    = abs(entry - sl_orig)
-            entry_time = row['candle_time']
             is_long    = row['type'] == 'LONG'
+
+            # ── Use signal FIRE TIME as entry_time, not candle_time ───────────
+            # candle_time = when the trigger candle OPENED (e.g. 20:15 for 15m).
+            # That candle closes at 20:30, signal fires at 20:30:02.
+            # The very next candle starts at 20:30:00 — exactly when signal fired.
+            # Using candle_time (20:15) would allow that next candle immediately,
+            # and its high/low can be above TP within seconds (gap-open).
+            # Using signal fire time (20:30:02) skips the first partial candle
+            # that was already open when we entered, ensuring we only evaluate
+            # candles that opened AFTER the signal was actually emitted.
+            entry_time = row['timestamp'] / 1000.0   # ms → seconds
 
             if sl_dist == 0:
                 continue
@@ -2097,7 +2345,11 @@ async def check_outcomes():
             resolved        = False
 
             for c in candles:
-                if c['time'] < entry_time:
+                # Skip the signal-entry candle and all prior candles.
+                # c['time'] is the candle OPEN time. We skip candles that
+                # opened before OR at the signal fire time, ensuring we
+                # only evaluate candles that started after entry.
+                if c['time'] <= entry_time:
                     continue
 
                 # Update peak and trailing SL
@@ -2193,6 +2445,49 @@ async def periodic_candle_cache_save():
         await asyncio.sleep(SAVE_INTERVAL)
 
 
+# ── Memory Pressure Guard ─────────────────────────────────────────────────────
+
+async def memory_pressure_guard():
+    """
+    Monitor RSS memory every 60s.
+    >800MB: trim candle_store to 300 candles per series.
+    >850MB: trim to 200 candles per series.
+    Prevents OOM kill (systemd MemoryMax=850M).
+    """
+    import resource as _resource
+    TRIM_THRESHOLD_1 = 800 * 1024 * 1024  # 800 MB
+    TRIM_THRESHOLD_2 = 850 * 1024 * 1024  # 850 MB
+    CANDLES_TRIM_1   = 300
+    CANDLES_TRIM_2   = 200
+    while True:
+        await asyncio.sleep(60)
+        try:
+            rss = _resource.getrusage(_resource.RUSAGE_SELF).ru_maxrss * 1024  # Linux: KB → bytes
+            rss_mb = rss / 1024 / 1024
+            if rss > TRIM_THRESHOLD_2:
+                keep = CANDLES_TRIM_2
+                level = 'CRITICAL'
+            elif rss > TRIM_THRESHOLD_1:
+                keep = CANDLES_TRIM_1
+                level = 'WARNING'
+            else:
+                if rss_mb > 700:
+                    log.debug(f"[MemGuard] RSS={rss_mb:.0f}MB — OK")
+                continue
+            keys = list(candle_store.keys())
+            trimmed = 0
+            for k in keys:
+                if len(candle_store.get(k, [])) > keep:
+                    candle_store[k] = candle_store[k][-keep:]
+                    trimmed += 1
+            log.warning(
+                f"[MemGuard] {level}: RSS={rss_mb:.0f}MB — trimmed {trimmed} series "
+                f"to last {keep} candles to prevent OOM kill"
+            )
+        except Exception as _mge:
+            log.debug(f"[MemGuard] Error: {_mge!r}")
+
+
 # ── Periodic EMA200 Re-Screen ─────────────────────────────────────────────────
 
 # ── Periodic EMA200 Re-Screen ─────────────────────────────────────────────────
@@ -2256,7 +2551,68 @@ async def periodic_pair_screening():
                 new_set = set(new_qualified)
                 removed = old_set - new_set
                 added   = new_set - old_set
-                PAIRS   = new_qualified
+
+                # ── Crash guard: never wipe to 0 pairs ───────────────────────
+                # During a market crash ALL coins cross below EMA200 and 0 qualify.
+                # Setting PAIRS=[] would silence the engine. Keep current pairs
+                # (or fall back to cached DB pairs) rather than going dark.
+                if len(new_qualified) == 0:
+                    log.warning(
+                        f"[Scanner] ⚠️  0 pairs qualified — market crash or DNS down. "
+                        f"Keeping existing {len(PAIRS)} pairs active."
+                    )
+                    # Keep existing PAIRS — do not update old_set/added/removed for log
+                    added   = set()
+                    removed = set()
+
+                else:
+                    # ── Mass-removal guard: if >30% of current pairs would be removed
+                    # in one cycle, trigger a full rescan instead of accepting the removal.
+                    if len(PAIRS) > 0:
+                        removal_pct = (len(old_set - new_set)) / len(old_set)
+                        if removal_pct > 0.30 and len(new_qualified) < 50:
+                            log.warning(
+                                f"[Scanner] ⚠️  MASS REMOVAL GUARD: {removal_pct*100:.0f}% of pairs would be removed "
+                                f"({len(old_set)} → {len(new_qualified)}). Keeping current PAIRS and scheduling rescan."
+                            )
+                            # Keep existing pairs — the market is in a crash/correction.
+                            # The next 15-min cycle will retry with updated BTC trend.
+                            # Switch to SHORT-only mode if BTC dropped >8% in 4h (crash mode)
+                            try:
+                                btc_candles_4h = candle_store.get('BTCUSDT_4h', [])
+                                if len(btc_candles_4h) >= 2:
+                                    btc_now  = btc_candles_4h[-1]['close']
+                                    # find candle ~4h ago (up to 4 candles back)
+                                    btc_prev = btc_candles_4h[-5]['close'] if len(btc_candles_4h) >= 5 else btc_candles_4h[0]['close']
+                                    btc_4h_drop = (btc_now - btc_prev) / btc_prev * 100
+                                    if btc_4h_drop <= -8.0:
+                                        log.warning(
+                                            f"[Scanner] 🔴 MARKET CRASH MODE: BTC dropped {btc_4h_drop:.1f}% in 4h — "
+                                            f"switching to SHORT-only mode"
+                                        )
+                                        _btc_trend_cache['bullish']  = False
+                                        _btc_trend_cache['regime']   = 'BEAR'
+                                        _btc_trend_cache['reason']   = (
+                                            f"CRASH MODE: BTC {btc_4h_drop:.1f}% in 4h — auto-set to BEAR"
+                                        )
+                                # Keep at least current PAIRS; fallback to cached DB pairs if empty
+                                if not PAIRS:
+                                    cached_crash = list({k.rsplit('_',1)[0] for k in candle_store if '_' in k})
+                                    cached_crash = [p for p in cached_crash
+                                                    if not any(s in p for s in ['USDC','TUSD','BUSD','USD1','FDUSD','DAI'])]
+                                    if cached_crash:
+                                        PAIRS = cached_crash[:350]
+                                        log.warning(f"[Scanner] CRASH fallback: set {len(PAIRS)} pairs from candle_store")
+                            except Exception as _cmge:
+                                log.debug(f"[Scanner] Crash mode detection failed: {_cmge!r}")
+
+                            # Step 4 still runs for newly added pairs (there may be some)
+                            added   = new_set - old_set
+                            removed = set()  # guard blocked removals
+                        else:
+                            PAIRS   = new_qualified
+                            removed = old_set - new_set
+                            added   = new_set - old_set
 
                 elapsed = round(time.time() - t0, 1)
                 log.info(
@@ -2327,6 +2683,19 @@ def realtime_ema200_check(pair: str, tf: str):
     else:
         # ── BULL: remove pairs that dropped more than 2.5% below EMA200 ────────
         if pair in PAIRS and last_close < last_e200 * 0.975:
+            # ── Pair-removal cooldown: 8h minimum between removals of same pair ──
+            # Prevents flapping when price oscillates around EMA200.
+            _now_rt = time.time()
+            if _pair_removal_time.get(pair, 0) > _now_rt - 2 * 14400:  # 2 × 4h candle period = 8h cooldown
+                log.debug(f"[Screener] SKIP remove {pair} — removal cooldown active")
+                return
+            _pair_removal_time[pair] = _now_rt
+            # ── Crash guard: never drop below 50 active pairs ─────────────────
+            # During a flash crash, all coins briefly cross below EMA200.
+            # Removing everything leaves the engine blind — keep a minimum floor.
+            if len(PAIRS) <= 50:
+                log.debug(f"[Screener] SKIP remove {pair} — already at minimum floor ({len(PAIRS)} pairs)")
+                return
             PAIRS = [p for p in PAIRS if p != pair]
             log.warning(
                 f"[Screener] ⚠️  REAL-TIME REMOVE: {pair} crossed below EMA200 "
@@ -2351,6 +2720,49 @@ def realtime_ema200_check(pair: str, tf: str):
 # Track bootstrap state so /health can report it
 bootstrap_state = {"done": False, "streams": 0}
 
+# Tracks restart count per task name: {name: [(restart_time, ...), ...]}
+_task_restart_log: Dict[str, list] = {}
+
+async def supervised_task(name: str, coro_fn, *args):
+    """
+    Wraps a long-running coroutine in a supervisor that catches all exceptions,
+    logs full tracebacks, restarts with backoff, and alerts on excessive restarts.
+    Backoff: 5s, 15s, 30s max.
+    Alert threshold: >10 restarts in 1 hour → log CRITICAL.
+    """
+    import traceback
+    backoff_seq = [5, 15, 30]
+    restart_count = 0
+    while True:
+        try:
+            await coro_fn(*args)
+            # If coroutine returns normally (should never happen for infinite loops)
+            log.warning(f"[Supervisor] Task '{name}' exited normally — restarting in 5s")
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            log.info(f"[Supervisor] Task '{name}' cancelled — not restarting")
+            raise
+        except Exception:
+            restart_count += 1
+            backoff = backoff_seq[min(restart_count - 1, len(backoff_seq) - 1)]
+            tb = traceback.format_exc()
+            log.error(
+                f"[Supervisor] Task '{name}' crashed (restart #{restart_count}) — "
+                f"restarting in {backoff}s\n{tb}"
+            )
+            # Track restart times for rate-of-failure alerting
+            now_sv = time.time()
+            _task_restart_log.setdefault(name, []).append(now_sv)
+            # Keep only last hour
+            _task_restart_log[name] = [t for t in _task_restart_log[name] if now_sv - t < 3600]
+            if len(_task_restart_log[name]) > 10:
+                log.critical(
+                    f"[Supervisor] 🚨 CRITICAL: Task '{name}' has restarted "
+                    f"{len(_task_restart_log[name])} times in the last hour — "
+                    f"possible permanent failure. Manual inspection required."
+                )
+            await asyncio.sleep(backoff)
+
 @app.on_event("startup")
 async def startup():
     """Start the server immediately — run heavy bootstrap in background task."""
@@ -2365,34 +2777,62 @@ async def _background_startup():
     """EMA200 screen + bootstrap + websocket — all in background after server is live."""
     global PAIRS
 
-    # ── Determine BTC trend BEFORE screening so regime-aware filtering works ──
-    # Without this, _btc_trend_cache defaults to bullish=True, causing the initial
-    # screen to use bull-mode filters (above EMA200) even in a bear market.
+    # ── Step 0: Load pairs from DB candle cache instantly — no network required ──
     try:
-        await update_btc_trend()
-        log.info(f"Pre-screen BTC trend: {_btc_trend_cache.get('regime','?')} "
-                 f"bullish={_btc_trend_cache.get('bullish','?')}")
-    except Exception as e:
-        log.warning(f"Pre-screen BTC trend update failed: {e}")
+        import sqlite3 as _sq_startup
+        _conn_s = _sq_startup.connect('/media/adveeha/ad2/extention/python-engine/signals.db')
+        _rows_s = _conn_s.execute(
+            "SELECT DISTINCT SUBSTR(key,1,LENGTH(key)-4) FROM candle_cache WHERE key LIKE '%_4h'"
+        ).fetchall()
+        _conn_s.close()
+        _cached_startup_pairs = [
+            r[0] for r in _rows_s
+            if r[0] and not any(s in r[0] for s in ['USDC','TUSD','BUSD','USD1','FDUSD','DAI','PYUSD'])
+        ]
+        if _cached_startup_pairs:
+            PAIRS = _cached_startup_pairs
+            log.info(f"[Startup] Loaded {len(PAIRS)} pairs from DB candle cache instantly (offline-safe)")
+    except Exception as _e_startup:
+        log.warning(f"[Startup] DB cache pre-load failed: {_e_startup!r}")
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            PAIRS = await asyncio.wait_for(screen_pairs_by_ema200(session), timeout=120)
-    except (asyncio.TimeoutError, Exception) as e:
-        log.warning(f"EMA200 screen failed/timed out ({e}) — using futures universe as fallback")
-        PAIRS = _futures_universe[:] or PROFITABLE_PAIRS[:]
+    # ── Step 1: smart_bootstrap() starts immediately using DB-loaded pairs ───
+    async def _run_bootstrap():
+        try:
+            await asyncio.wait_for(smart_bootstrap(), timeout=300)
+        except asyncio.TimeoutError:
+            log.warning("smart_bootstrap timed out — marking done with partial data")
+        bootstrap_state["done"]    = True
+        bootstrap_state["streams"] = len(candle_store)
 
-    if not PAIRS:
-        log.warning("No pairs passed EMA200 — using fallback list")
-        PAIRS = _futures_universe[:] or PROFITABLE_PAIRS[:]
+    asyncio.create_task(_run_bootstrap())
 
-    try:
-        await asyncio.wait_for(smart_bootstrap(), timeout=300)
-    except asyncio.TimeoutError:
-        log.warning("smart_bootstrap timed out — marking done with partial data")
+    # ── Step 2: EMA200 screen runs in background, updates PAIRS when done ────
+    async def _deferred_ema_screen():
+        global PAIRS
+        # First update BTC trend so regime-aware filtering works
+        try:
+            await update_btc_trend()
+            log.info(f"Pre-screen BTC trend: {_btc_trend_cache.get('regime','?')} "
+                     f"bullish={_btc_trend_cache.get('bullish','?')}")
+        except Exception as e:
+            log.warning(f"Pre-screen BTC trend update failed: {e}")
 
-    bootstrap_state["done"]    = True
-    bootstrap_state["streams"] = len(candle_store)
+        try:
+            async with aiohttp.ClientSession() as session:
+                screened = await asyncio.wait_for(screen_pairs_by_ema200(session), timeout=120)
+            if screened:
+                PAIRS = screened
+                log.info(f"[Startup] Deferred EMA200 screen complete — {len(PAIRS)} pairs active")
+            else:
+                log.warning("[Startup] EMA200 screen returned 0 pairs — keeping DB-cached pairs")
+                if not PAIRS:
+                    PAIRS = _futures_universe[:] or PROFITABLE_PAIRS[:]
+        except (asyncio.TimeoutError, Exception) as e:
+            log.warning(f"[Startup] EMA200 screen failed/timed out ({e}) — keeping DB-cached pairs")
+            if not PAIRS:
+                PAIRS = _futures_universe[:] or PROFITABLE_PAIRS[:]
+
+    asyncio.create_task(_deferred_ema_screen())
 
     # ── Demo trading: init account + start position checker ──────────────────
     init_demo()
@@ -2405,11 +2845,16 @@ async def _background_startup():
     except Exception as e:
         log.warning(f"Telegram bot not started: {e}")
 
-    _clear_spike_cooldowns()   # reset volume spike dedup on restart
-    asyncio.create_task(binance_websocket())
-    asyncio.create_task(check_outcomes())
-    asyncio.create_task(periodic_pair_screening())
-    asyncio.create_task(periodic_candle_cache_save())
+    _clear_spike_cooldowns()      # reset volume spike dedup on restart
+    _clear_breakout_cooldowns()   # reset breakout LONG dedup on restart
+    _clear_peak_cooldowns()       # reset peak reversal SHORT dedup on restart
+
+    # ── Long-running tasks wrapped in supervisor for auto-restart ─────────────
+    asyncio.create_task(supervised_task('binance_websocket',    binance_websocket))
+    asyncio.create_task(supervised_task('check_outcomes',       check_outcomes))
+    asyncio.create_task(supervised_task('periodic_pair_screening', periodic_pair_screening))
+    asyncio.create_task(supervised_task('periodic_candle_cache_save', periodic_candle_cache_save))
+    asyncio.create_task(supervised_task('memory_pressure_guard', memory_pressure_guard))
 
     log.info(f"Engine v3 started on http://localhost:8732 | "
              f"Pairs:{len(PAIRS)} | TFs:{TIMEFRAMES} | "
