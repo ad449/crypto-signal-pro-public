@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import aiohttp
+from aiohttp.resolver import ThreadedResolver
 import numpy as np
 import talib
 from fastapi import FastAPI
@@ -2359,9 +2360,7 @@ async def check_outcomes():
                 continue
 
             key     = f"{row['pair']}_{row['timeframe']}"
-            candles = candle_store.get(key, [])
-            if not candles:
-                continue
+            candles = candle_store.get(key, []) or []
 
             entry      = row['entry']
             tp         = row['take_profit']
@@ -2392,68 +2391,146 @@ async def check_outcomes():
             peak            = entry
             resolved        = False
 
-            for c in candles:
-                # Skip the signal-entry candle and all prior candles.
-                # c['time'] is the candle OPEN time. We skip candles that
-                # opened before OR at the signal fire time, ensuring we
-                # only evaluate candles that started after entry.
-                if c['time'] <= entry_time:
-                    continue
+            # ── Candle walk (primary path: in-memory candle_store) ────────────
+            # Walks all candles that opened after signal fire time, applying
+            # trailing-stop logic. Also reusable for the Binance klines
+            # recovery fallback below (candle_store is wiped on restart).
+            def _walk(cs):
+                nonlocal trailing_active, trailing_sl, peak, resolved
+                for c in cs:
+                    # Skip the signal-entry candle and all prior candles.
+                    # c['time'] is the candle OPEN time. We skip candles that
+                    # opened before OR at the signal fire time, ensuring we
+                    # only evaluate candles that started after entry.
+                    if c['time'] <= entry_time:
+                        continue
 
-                # Update peak and trailing SL
-                if is_long and c['high'] > peak:
-                    peak = c['high']
-                elif not is_long and c['low'] < peak:
-                    peak = c['low']
+                    # Update peak and trailing SL
+                    if is_long and c['high'] > peak:
+                        peak = c['high']
+                    elif not is_long and c['low'] < peak:
+                        peak = c['low']
 
-                # Activate trailing stop
-                if not trailing_active:
-                    if (is_long  and peak >= trail_activate) or \
-                       (not is_long and peak <= trail_activate):
-                        trailing_active = True
+                    # Activate trailing stop
+                    if not trailing_active:
+                        if (is_long  and peak >= trail_activate) or \
+                           (not is_long and peak <= trail_activate):
+                            trailing_active = True
 
-                # Move trailing SL (only in the protective direction)
-                if trailing_active:
-                    if is_long:
-                        new_sl = peak - trail_gap
-                        if new_sl > trailing_sl:
-                            trailing_sl = new_sl
-                    else:
-                        new_sl = peak + trail_gap
-                        if new_sl < trailing_sl:
-                            trailing_sl = new_sl
+                    # Move trailing SL (only in the protective direction)
+                    if trailing_active:
+                        if is_long:
+                            new_sl = peak - trail_gap
+                            if new_sl > trailing_sl:
+                                trailing_sl = new_sl
+                        else:
+                            new_sl = peak + trail_gap
+                            if new_sl < trailing_sl:
+                                trailing_sl = new_sl
 
-                effective_sl = (max(trailing_sl, sl_orig) if is_long
-                                else min(trailing_sl, sl_orig))
+                    effective_sl = (max(trailing_sl, sl_orig) if is_long
+                                    else min(trailing_sl, sl_orig))
 
-                tp_hit = (c['high'] >= tp) if is_long else (c['low']  <= tp)
-                sl_hit = (c['low']  <= effective_sl) if is_long else (c['high'] >= effective_sl)
+                    tp_hit = (c['high'] >= tp) if is_long else (c['low']  <= tp)
+                    sl_hit = (c['low']  <= effective_sl) if is_long else (c['high'] >= effective_sl)
 
-                if tp_hit:
-                    rr = round(abs(tp - entry) / sl_dist, 2)
-                    update_signal_outcome(row['id'], 'WIN', tp, rr)
-                    log.info(f"[OUTCOME] WIN  {row['pair']} {row['type']} R:{rr} (TP hit)")
-                    resolved = True; break
+                    if tp_hit:
+                        rr = round(abs(tp - entry) / sl_dist, 2)
+                        update_signal_outcome(row['id'], 'WIN', tp, rr)
+                        log.info(f"[OUTCOME] WIN  {row['pair']} {row['type']} R:{rr} (TP hit)")
+                        resolved = True; break
 
-                if sl_hit:
-                    rr = round((effective_sl - entry) / sl_dist, 2) if is_long \
-                         else round((entry - effective_sl) / sl_dist, 2)
-                    if rr > 0:
-                        status = 'WIN'
-                        log.info(f"[OUTCOME] WIN  {row['pair']} {row['type']} R:{rr} (trail locked)")
-                    else:
-                        status = 'LOSS'
-                        rr = abs(rr) * -1
-                        log.info(f"[OUTCOME] LOSS {row['pair']} {row['type']} R:{rr}")
-                        # Set cooldown = 2× candle period so we don't re-enter same
-                        # downtrending pair immediately after a loss
-                        # 4h TF → 8h cooldown | 6h TF → 12h cooldown
-                        tf_secs_cd = {'1h':3600,'4h':14400,'6h':21600}.get(row['timeframe'], 14400)
-                        cooldown_key = f"cooldown_{row['pair']}_{row['timeframe']}"
-                        last_signal[cooldown_key] = time.time() + 2 * tf_secs_cd
-                        log.info(f"[COOLDOWN] {row['pair']} {row['timeframe']} locked for {2*tf_secs_cd//3600}h after LOSS")
-                    update_signal_outcome(row['id'], status, effective_sl, rr)
-                    resolved = True; break
+                    if sl_hit:
+                        rr = round((effective_sl - entry) / sl_dist, 2) if is_long \
+                             else round((entry - effective_sl) / sl_dist, 2)
+                        if rr > 0:
+                            status = 'WIN'
+                            log.info(f"[OUTCOME] WIN  {row['pair']} {row['type']} R:{rr} (trail locked)")
+                        else:
+                            status = 'LOSS'
+                            rr = abs(rr) * -1
+                            log.info(f"[OUTCOME] LOSS {row['pair']} {row['type']} R:{rr}")
+                            # Set cooldown = 2× candle period so we don't re-enter same
+                            # downtrending pair immediately after a loss
+                            # 4h TF → 8h cooldown | 6h TF → 12h cooldown
+                            tf_secs_cd = {'1h':3600,'4h':14400,'6h':21600}.get(row['timeframe'], 14400)
+                            cooldown_key = f"cooldown_{row['pair']}_{row['timeframe']}"
+                            last_signal[cooldown_key] = time.time() + 2 * tf_secs_cd
+                            log.info(f"[COOLDOWN] {row['pair']} {row['timeframe']} locked for {2*tf_secs_cd//3600}h after LOSS")
+                        update_signal_outcome(row['id'], status, effective_sl, rr)
+                        resolved = True; break
+
+            # Primary walk against in-memory candles
+            _walk(candles)
+
+            # ── Binance klines recovery (fallback) ───────────────────────────
+            # candle_store is in-memory and gets wiped on restart. If the
+            # local walk couldn't cover recent price action (candles missing
+            # or stale) and the signal is > 1h old, fetch klines from
+            # Binance since the signal fire time and walk those with the
+            # exact same TP/SL trail logic. As a last resort, do a
+            # point-in-time live price check against TP/SL.
+            tf_secs_map = {'15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '6h': 21600}
+            tf_s        = tf_secs_map.get(row['timeframe'], 3600)
+            latest_walked = max((c['time'] for c in candles
+                                 if c['time'] > entry_time), default=0)
+            candles_current = (latest_walked > 0 and
+                               (now_ms / 1000.0 - latest_walked) < 3 * tf_s)
+
+            if (not resolved
+                    and (now_ms / 1000.0 - entry_time) > 3600
+                    and not candles_current):
+                try:
+                    # Explicit ThreadedResolver: the default AsyncResolver
+                    # (aiodns/c-ares) cannot resolve DNS on this host, which
+                    # would silently break every recovery fetch.
+                    _conn = aiohttp.TCPConnector(resolver=ThreadedResolver())
+                    async with aiohttp.ClientSession(connector=_conn) as sess:
+                        kurl = (f"https://api.binance.com/api/v3/klines?symbol={row['pair']}"
+                                f"&interval={row['timeframe']}"
+                                f"&startTime={int(row['timestamp'])}&limit=200")
+                        async with sess.get(kurl,
+                                            timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                            if resp.status == 200:
+                                kdata = await resp.json()
+                                kcandles = [{'time': int(c[0]) // 1000,
+                                             'high': float(c[2]),
+                                             'low':  float(c[3]),
+                                             'close': float(c[4])} for c in kdata]
+                                # The time-based skip inside _walk drops the
+                                # entry candle (open at/before signal fire
+                                # time), so pass all recovered klines
+                                _walk(kcandles)
+                                log.info(f"[OUTCOME-RECOVERY] {row['pair']} {row['timeframe']} "
+                                         f"walked {len(kcandles)} Binance klines "
+                                         f"(resolved={resolved})")
+
+                        if not resolved:
+                            # Last resort: point-in-time live price check
+                            purl = f"https://api.binance.com/api/v3/ticker/price?symbol={row['pair']}"
+                            async with sess.get(purl,
+                                                timeout=aiohttp.ClientTimeout(total=10)) as presp:
+                                if presp.status == 200:
+                                    price = float((await presp.json())['price'])
+                                    if (is_long and price >= tp) or \
+                                       (not is_long and price <= tp):
+                                        rr = round(abs(tp - entry) / sl_dist, 2)
+                                        update_signal_outcome(row['id'], 'WIN', tp, rr)
+                                        log.info(f"[OUTCOME] WIN  {row['pair']} {row['type']} "
+                                                 f"R:{rr} (recovery live price ≥ TP)")
+                                        resolved = True
+                                    elif (is_long and price <= sl_orig) or \
+                                         (not is_long and price >= sl_orig):
+                                        tf_secs_cd = {'1h':3600,'4h':14400,'6h':21600}.get(
+                                            row['timeframe'], 14400)
+                                        last_signal[f"cooldown_{row['pair']}_{row['timeframe']}"] = \
+                                            time.time() + 2 * tf_secs_cd
+                                        update_signal_outcome(row['id'], 'LOSS', sl_orig, -1.0)
+                                        log.info(f"[OUTCOME] LOSS {row['pair']} {row['type']} "
+                                                 f"R:-1.0 (recovery live price ≤ SL)")
+                                        resolved = True
+                except Exception as ke:
+                    log.warning(f"Klines recovery failed for {row['pair']}: {ke!r}")
 
             # If trailing was active at end of candle history, lock in trailing SL as win
             if not resolved and trailing_active:
@@ -2503,10 +2580,10 @@ async def memory_pressure_guard():
     Prevents OOM kill (systemd MemoryMax=850M).
     """
     import resource as _resource
-    TRIM_THRESHOLD_1 = 800 * 1024 * 1024  # 800 MB
-    TRIM_THRESHOLD_2 = 850 * 1024 * 1024  # 850 MB
-    CANDLES_TRIM_1   = 300
-    CANDLES_TRIM_2   = 200
+    TRIM_THRESHOLD_1 = 1600 * 1024 * 1024  # 1.6 GB — start trimming (MemoryMax=2G)
+    TRIM_THRESHOLD_2 = 1800 * 1024 * 1024  # 1.8 GB — aggressive trim
+    CANDLES_TRIM_1   = 500   # keep more candles — we have headroom now
+    CANDLES_TRIM_2   = 300
     while True:
         await asyncio.sleep(60)
         try:
