@@ -354,6 +354,50 @@ def root():
             "min_confidence": MIN_CONFIDENCE,
             "dashboard": "http://127.0.0.1:8732/dashboard"}
 
+@app.get("/prices")
+def get_prices(pairs: str = ""):
+    """
+    Returns latest price for requested pairs from the in-memory candle store.
+    Query: /prices?pairs=BTCUSDT,ETHUSDT,SOLUSDT
+    Returns: {"BTCUSDT": 53129.4, "ETHUSDT": 2301.0, ...}
+    Uses 15m candles (most frequently updated), fallback to 1h or 4h.
+    """
+    requested = [p.strip().upper() for p in pairs.split(",") if p.strip()] if pairs else []
+    result: dict = {}
+    for pair in requested:
+        price = None
+        for tf in ('15m', '1h', '4h'):
+            key = f"{pair}_{tf}"
+            if key in candle_store and candle_store[key]:
+                price = float(candle_store[key][-1]['close'])
+                break
+        if price is not None:
+            result[pair] = price
+    return result
+
+@app.get("/candles")
+def get_candles(pair: str, tf: str, limit: int = 150):
+    """
+    Returns last `limit` candles for a given pair and timeframe.
+    Query: /candles?pair=BTCUSDT&tf=15m&limit=150
+    Returns: {"pair": ..., "tf": ..., "candles": [{time, open, high, low, close, volume}, ...]}
+    If the key is not found in candle_store, returns {"candles": []} (never 404).
+    """
+    key = f"{pair.upper()}_{tf}"
+    store_candles = candle_store.get(key, [])
+    last_n = store_candles[-limit:] if store_candles else []
+    result = []
+    for c in last_n:
+        result.append({
+            "time":   int(c.get("time",   c.get("open_time", 0))) // 1000 if int(c.get("time", c.get("open_time", 0))) > 9_999_999_999 else int(c.get("time", c.get("open_time", 0))),
+            "open":   float(c["open"]),
+            "high":   float(c["high"]),
+            "low":    float(c["low"]),
+            "close":  float(c["close"]),
+            "volume": float(c.get("volume", 0)),
+        })
+    return {"pair": pair.upper(), "tf": tf, "candles": result}
+
 @app.get("/health")
 def health():
     return {

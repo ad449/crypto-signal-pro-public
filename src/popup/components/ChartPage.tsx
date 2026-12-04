@@ -91,6 +91,29 @@ function getSignalIdFromUrl(): string | null {
   return params.get('signalId');
 }
 
+function getCandleParamsFromUrl(): {
+  pair: string; tf: string; type: string;
+  entry: number; sl: number; tp: number;
+  confidence: number; strategy: string; trail?: number;
+} | null {
+  const hash = window.location.hash.slice(1);
+  const params = new URLSearchParams(hash);
+  const pair = params.get('pair');
+  const tf   = params.get('tf');
+  if (!pair || !tf) return null;
+  return {
+    pair,
+    tf,
+    type:       params.get('type')       ?? 'LONG',
+    entry:      parseFloat(params.get('entry')      ?? '0'),
+    sl:         parseFloat(params.get('sl')         ?? '0'),
+    tp:         parseFloat(params.get('tp')         ?? '0'),
+    confidence: parseInt(  params.get('confidence') ?? '0', 10),
+    strategy:   params.get('strategy')   ?? '',
+    trail:      params.get('trail') ? parseFloat(params.get('trail')!) : undefined,
+  };
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 const ChartPage: React.FC = () => {
   const mainRef  = useRef<HTMLDivElement>(null);
@@ -106,10 +129,38 @@ const ChartPage: React.FC = () => {
   const [error,    setError]    = useState<string | null>(null);
   const [sideOpen, setSideOpen] = useState(true);
   const [candles,  setCandles]  = useState<OHLCV[]>([]);
+  const [candleParams, setCandleParams] = useState<{
+    pair: string; tf: string; type: string;
+    entry: number; sl: number; tp: number;
+    confidence: number; strategy: string; trail?: number;
+  } | null>(null);
 
   // ── Load data ───────────────────────────────────────────────────────────────
   useEffect(() => {
-    const signalId = getSignalIdFromUrl();
+    const signalId    = getSignalIdFromUrl();
+    const candleP     = getCandleParamsFromUrl();
+
+    if (candleP) {
+      // ── Params mode: fetch candles directly from Python engine ──────────
+      setCandleParams(candleP);
+      (async () => {
+        try {
+          const url = `http://localhost:8732/candles?pair=${encodeURIComponent(candleP.pair)}&tf=${encodeURIComponent(candleP.tf)}&limit=150`;
+          const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+          if (!resp.ok) throw new Error(`Engine returned ${resp.status}`);
+          const data = await resp.json() as { candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> };
+          if (!data.candles?.length) throw new Error('No candle data available for this pair/timeframe. The engine may still be warming up.');
+          setCandles(data.candles as unknown as OHLCV[]);
+          renderCandleParamChart(candleP, data.candles);
+          setLoading(false);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : 'Failed to load candle data');
+          setLoading(false);
+        }
+      })();
+      return;
+    }
+
     if (!signalId) {
       setError('No signal ID in URL. Open this page from a signal card.');
       setLoading(false);
@@ -434,6 +485,108 @@ const ChartPage: React.FC = () => {
     }, 310);  // after CSS transition
   }, [sideOpen]);
 
+  // ── renderCandleParamChart — params-based mode (no indicator sub-charts) ───
+  const renderCandleParamChart = useCallback((
+    params: { pair: string; tf: string; type: string; entry: number; sl: number; tp: number; confidence: number; strategy: string; trail?: number },
+    cands: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+  ) => {
+    if (!mainRef.current || !cands.length) return;
+
+    mainChart.current?.remove();
+    mainChart.current = null;
+    rsiChart.current?.remove();
+    rsiChart.current = null;
+    macdChart.current?.remove();
+    macdChart.current = null;
+
+    const baseOpts: DeepPartial<ChartOptions> = {
+      layout:  { background: { type: ColorType.Solid, color: C.bg }, textColor: C.text },
+      grid:    { vertLines: { color: C.border }, horzLines: { color: C.border } },
+      rightPriceScale: { borderColor: C.border2 },
+      timeScale: { borderColor: C.border2, timeVisible: true, secondsVisible: false },
+      crosshair: { mode: CrosshairMode.Normal },
+    };
+
+    const main = createChart(mainRef.current, {
+      ...baseOpts,
+      width:  mainRef.current.clientWidth,
+      height: mainRef.current.clientHeight,
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: C.border2, labelBackgroundColor: C.surface2 },
+        horzLine: { color: C.border2, labelBackgroundColor: C.surface2 },
+      },
+    });
+    mainChart.current = main;
+
+    const candleSeries = main.addCandlestickSeries({
+      upColor: C.up, downColor: C.down,
+      borderVisible: false,
+      wickUpColor: C.up, wickDownColor: C.down,
+    });
+
+    const candleData: CandlestickData[] = cands.map(c => ({
+      time:  c.time as Time,
+      open:  c.open,
+      high:  c.high,
+      low:   c.low,
+      close: c.close,
+    }));
+    candleSeries.setData(candleData);
+
+    // Entry price line — blue dotted
+    if (params.entry > 0) {
+      candleSeries.createPriceLine({
+        price: params.entry, color: C.entry, lineWidth: 2,
+        lineStyle: LineStyle.Dotted, axisLabelVisible: true,
+        title: `Entry $${fmtPrice(params.entry)}`,
+      });
+    }
+    // SL price line — red dashed
+    if (params.sl > 0) {
+      candleSeries.createPriceLine({
+        price: params.sl, color: C.sl, lineWidth: 2,
+        lineStyle: LineStyle.Dashed, axisLabelVisible: true,
+        title: `SL $${fmtPrice(params.sl)}`,
+      });
+    }
+    // TP price line — green dashed
+    if (params.tp > 0) {
+      candleSeries.createPriceLine({
+        price: params.tp, color: C.tp, lineWidth: 2,
+        lineStyle: LineStyle.Dashed, axisLabelVisible: true,
+        title: `TP $${fmtPrice(params.tp)}`,
+      });
+    }
+    // Trail activate line — yellow dashed
+    if (params.trail && params.trail > 0) {
+      candleSeries.createPriceLine({
+        price: params.trail, color: C.trail, lineWidth: 1,
+        lineStyle: LineStyle.LargeDashed, axisLabelVisible: true,
+        title: `Trail $${fmtPrice(params.trail)}`,
+      });
+    }
+
+    // Set visible range to last 100 candles
+    const vis = cands.slice(-100);
+    if (vis.length >= 2) {
+      main.timeScale().setVisibleRange({
+        from: vis[0].time as Time,
+        to:   vis[vis.length - 1].time as Time,
+      });
+    }
+
+    const obs = new ResizeObserver(() => {
+      if (mainRef.current && mainChart.current) {
+        mainChart.current.applyOptions({
+          width:  mainRef.current.clientWidth,
+          height: mainRef.current.clientHeight,
+        });
+      }
+    });
+    if (mainRef.current) obs.observe(mainRef.current);
+  }, []);
+
   const isLong = signal?.type === 'LONG';
   const slPct  = signal
     ? Math.abs(signal.entry - signal.stopLoss) / signal.entry * 100
@@ -485,6 +638,34 @@ const ChartPage: React.FC = () => {
             }}>
               {signal.confidence}% conf
             </span>
+          </>
+        )}
+
+        {!signal && candleParams && (
+          <>
+            <span style={{color: C.border2, fontSize: 16}}>›</span>
+            <span style={{fontWeight: 800, fontSize: 15}}>
+              {candleParams.pair.replace('USDT', '')}<span style={{color: C.text3, fontWeight: 400}}>/USDT</span>
+            </span>
+            <span style={{padding: '3px 10px', borderRadius: 6, fontSize: 12, fontWeight: 800,
+              background: candleParams.type === 'LONG' ? 'rgba(38,166,154,0.15)' : 'rgba(239,83,80,0.15)',
+              color: candleParams.type === 'LONG' ? C.up : C.down,}}>
+              {candleParams.type === 'LONG' ? '▲' : '▼'} {candleParams.type}
+            </span>
+            <span style={{padding: '2px 8px', borderRadius: 5, fontSize: 11, fontWeight: 700,
+              background: C.surface2, color: C.text2,}}>
+              {candleParams.tf.toUpperCase()}
+            </span>
+            <span style={{padding: '2px 8px', borderRadius: 5, fontSize: 11, fontWeight: 700,
+              background: 'rgba(88,166,255,0.12)', color: '#58a6ff',}}>
+              {candleParams.confidence}% conf
+            </span>
+            {candleParams.strategy && (
+              <span style={{padding: '2px 8px', borderRadius: 5, fontSize: 11, fontWeight: 700,
+                background: C.surface2, color: C.text3,}}>
+                {candleParams.strategy.replace(/_/g, ' ')}
+              </span>
+            )}
           </>
         )}
 
