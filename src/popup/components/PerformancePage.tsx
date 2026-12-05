@@ -296,16 +296,15 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
   const rrAchieved  = sig.rr_achieved  ?? null;
   const rr          = sig.risk_reward  ?? sig.riskReward ?? 1.5;
 
-  // For LONG: bar goes  SL ──── Entry ──────────── TP   (left = worst, right = best)
-  // For SHORT: bar goes TP ──── Entry ──────────── SL   (left = best,  right = worst)
-  // We normalise so LEFT=SL side, RIGHT=TP side always.
-  const barLo = isLong ? sl : tp;   // left edge of bar
-  const barHi = isLong ? tp : sl;   // right edge of bar
-  const span  = barHi - barLo;
-
-  // Convert any price to 0–100% position on the bar
+  // Both directions normalise the bar so LEFT = SL side, RIGHT = TP side.
+  // LONG:  prices rise  left→right (SL < entry < TP)  — SL pinned at 0%
+  // SHORT: prices fall  left→right (SL > entry > TP) — SL pinned at 0%
+  // So for a SHORT, price going UP (toward SL) always moves the bar LEFT.
+  const span  = isLong ? tp - sl : sl - tp;
   const toBar = (p: number): number =>
-    span > 0 ? Math.min(Math.max((p - barLo) / span * 100, 0), 100) : 50;
+    span > 0
+      ? Math.min(Math.max((isLong ? (p - sl) : (sl - p)) / span * 100, 0), 100)
+      : 50;
 
   const entryPct = toBar(entry);    // where entry sits on bar (always same side)
   const trailPct = trailAct > 0 ? toBar(trailAct) : -1;
@@ -320,8 +319,12 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
 
   // Current live price label for pending
   const livePricePct  = showLive ? toBar(curLive) : entryPct;
+  // Arrow shows raw price direction; colour shows P&L direction (shorts profit when price falls)
+  const liveInProfit  = isLong ? curLive > entry : curLive < entry;
   const liveMoveDir   = curLive > entry ? "▲" : curLive < entry ? "▼" : "─";
-  const liveMoveColor = curLive > entry ? "#34d399" : curLive < entry ? "#f87171" : "#94a3b8";
+  const liveMoveColor = !showLive || curLive === entry
+    ? "#94a3b8"
+    : (liveInProfit ? "#34d399" : "#f87171");
   const livePctMove   = entry > 0 && curLive > 0
     ? (isLong ? (curLive - entry) / entry * 100 : (entry - curLive) / entry * 100)
     : 0;
@@ -404,26 +407,21 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  const ind2 = sig.indicators
-                    ? (typeof sig.indicators === 'string' ? JSON.parse(sig.indicators) : sig.indicators)
-                    : {};
-                  const strategy = ind2.strategy || sig.setup_type || '';
-                  const params = [
-                    `pair=${encodeURIComponent(sig.pair)}`,
-                    `tf=${encodeURIComponent(sig.timeframe)}`,
-                    `type=${encodeURIComponent(sig.type)}`,
-                    `entry=${encodeURIComponent(sig.entry || 0)}`,
-                    `sl=${encodeURIComponent(sig.stop_loss ?? sig.stopLoss ?? 0)}`,
-                    `tp=${encodeURIComponent(sig.take_profit ?? sig.takeProfit ?? 0)}`,
-                    `confidence=${encodeURIComponent(sig.confidence || 0)}`,
-                    `strategy=${encodeURIComponent(strategy)}`,
-                    ...(sig.trail_activate ? [`trail=${encodeURIComponent(sig.trail_activate)}`] : []),
-                  ].join('&');
-                  browser.tabs.create({
-                    url: browser.runtime.getURL('chart.html') + '#' + params,
-                  });
+                  // TradingView URL — symbol format: BINANCE:APEUSDT
+                  // Timeframe map: 15m→15, 1h→60, 4h→240, 6h→360
+                  const tfMap: Record<string,string> = { '15m':'15','30m':'30','1h':'60','2h':'120','4h':'240','6h':'360','1d':'D' };
+                  const tvTf   = tfMap[sig.timeframe] || '60';
+                  const symbol = `BINANCE:${sig.pair}`;
+                  const entryP = sig.entry || 0;
+                  const slP    = sig.stop_loss ?? sig.stopLoss ?? 0;
+                  const tpP    = sig.take_profit ?? sig.takeProfit ?? 0;
+                  // Open TradingView chart — user can see live price action
+                  // Entry/SL/TP shown in the signal card below
+                  const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}&interval=${tvTf}`;
+                  browser.tabs.create({ url: tvUrl });
                 }}
-                style={{marginTop: 5,
+                style={{
+                  marginTop: 5,
                   padding: '3px 8px',
                   fontSize: 10,
                   fontWeight: 700,
@@ -435,10 +433,18 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
                   display: 'flex',
                   alignItems: 'center',
                   gap: 3,
-                  whiteSpace: 'nowrap',}}
+                  whiteSpace: 'nowrap',
+                }}
+                title={`Open ${sig.pair} ${sig.timeframe} on TradingView — Entry: ${fmt(sig.entry)}  SL: ${fmt(sig.stop_loss ?? sig.stopLoss)}  TP: ${fmt(sig.take_profit ?? sig.takeProfit)}`}
               >
-                📈 Chart
+                📈 TradingView
               </button>
+              {/* Entry/SL/TP quick reference under the button */}
+              <div style={{ marginTop: 3, fontSize: 9, color: "#475569", lineHeight: 1.5 }}>
+                <span style={{ color: "#63b3ed" }}>E</span> {fmt(sig.entry)} &nbsp;
+                <span style={{ color: "#f87171" }}>SL</span> {fmt(sig.stop_loss ?? sig.stopLoss)} &nbsp;
+                <span style={{ color: "#34d399" }}>TP</span> {fmt(sig.take_profit ?? sig.takeProfit)}
+              </div>
             </>
           )}
         </div>

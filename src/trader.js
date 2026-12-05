@@ -349,7 +349,13 @@ function renderPositions(positions) {
     const entry  = pos.entry || 0;
     const mark   = pos.mark  || 0;
     const tpDist = Math.abs(tp - entry);
-    const progress = tpDist > 0 ? Math.min(100, Math.max(0, Math.abs(mark-entry)/tpDist*100)) : 0;
+    // Progress toward TP, direction-aware:
+    // LONG  profits when price rises, SHORT profits when price falls.
+    // |mark-entry| alone grows toward TP for shorts even when the price is
+    // moving AGAINST the trade (toward SL), which inverted the bar.
+    const towardTp = isL ? (mark - entry) : (entry - mark);
+    const progress = tpDist > 0 ? Math.min(100, Math.max(0, towardTp/tpDist*100)) : 0;
+    const progCol  = towardTp >= 0 ? '#3fb950' : '#f85149';
     return `<div class="pos-card">
       <div class="pos-header">
         <div style="display:flex;align-items:center;gap:8px">
@@ -374,7 +380,7 @@ function renderPositions(positions) {
       </div>
       <div style="margin-bottom:8px">
         <div style="display:flex;justify-content:space-between;font-size:9px;color:#484f58;margin-bottom:3px"><span>Entry</span><span>Progress to TP</span><span>TP</span></div>
-        <div class="prog-bar"><div class="prog-fill" style="width:${progress}%;background:${isL?'#3fb950':'#f85149'}"></div></div>
+        <div class="prog-bar"><div class="prog-fill" style="width:${progress}%;background:${progCol}"></div></div>
       </div>
       <div class="guard-row">
         ${guardActive
