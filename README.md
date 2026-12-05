@@ -6,8 +6,9 @@ Random Forest ML model, and delivers them in a real-time popup and a live
 Vercel landing page.
 
 **Live site:** https://crypto-trading-signals-eta.vercel.app  
-**Extension:** Firefox only (self-hosted XPI, v1.3.1)  
-**Engine:** FastAPI Python server on `localhost:8732`
+**Extension:** Firefox only (self-hosted XPI, v1.3.20)  
+**Engine:** FastAPI Python server on `localhost:8732`  
+**Install guide:** See [INSTALL.md](INSTALL.md) for full setup instructions including Kiro IDE setup.
 
 ---
 
