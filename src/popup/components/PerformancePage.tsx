@@ -415,9 +415,21 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
                   const entryP = sig.entry || 0;
                   const slP    = sig.stop_loss ?? sig.stopLoss ?? 0;
                   const tpP    = sig.take_profit ?? sig.takeProfit ?? 0;
-                  // Open TradingView chart — user can see live price action
-                  // Entry/SL/TP shown in the signal card below
-                  const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}&interval=${tvTf}`;
+                  // Pass the signal's levels via csp_* URL params. The content
+                  // script (src/content/index.ts) reads them on page load and
+                  // draws Entry/SL/TP on the chart via Pine Script injection.
+                  const cspParams = new URLSearchParams({
+                    'csp_pair':  sig.pair,
+                    'csp_type':  sig.type,
+                    'csp_tf':    sig.timeframe,
+                    'csp_entry': String(entryP),
+                    'csp_sl':    String(slP),
+                    'csp_tp':    String(tpP),
+                    'csp_rr':    String(sig.riskReward ?? 0),
+                  });
+                  const trailP = (sig as any).trailActivate ?? (sig as any).trail_activate;
+                  if (trailP && trailP > 0) cspParams.set('csp_trail', String(trailP));
+                  const tvUrl = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(symbol)}&interval=${tvTf}&${cspParams.toString()}`;
                   browser.tabs.create({ url: tvUrl });
                 }}
                 style={{

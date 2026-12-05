@@ -384,5 +384,60 @@ browser.runtime.onMessage.addListener(
   }
 );
 
+// ─── Autostart: draw signal passed via csp_* URL params ─────────────────────
+// The popup's TradingView button opens a chart URL with csp_pair/csp_type/
+// csp_tf/csp_entry/csp_sl/csp_tp/csp_rr/csp_trail. TradingView ignores unknown
+// query params, so we read them here, draw the levels, then strip them from
+// the URL so a manual reload doesn't redraw.
+function readSignalFromUrl(): Partial<Signal> | null {
+  const p = new URLSearchParams(window.location.search);
+  const entry = parseFloat(p.get('csp_entry') ?? '');
+  const sl    = parseFloat(p.get('csp_sl') ?? '');
+  const tp    = parseFloat(p.get('csp_tp') ?? '');
+  const pair  = p.get('csp_pair');
+  if (!pair || !isFinite(entry) || entry <= 0 || !isFinite(sl) || !isFinite(tp)) return null;
+
+  const sig: Partial<Signal> = {
+    pair:         pair as Signal['pair'],
+    type:         (p.get('csp_type') === 'LONG' ? 'LONG' : 'SHORT') as Signal['type'],
+    timeframe:    (p.get('csp_tf') || '1h') as Signal['timeframe'],
+    entry,
+    stopLoss:     sl,
+    takeProfit:   tp,
+    riskReward:   parseFloat(p.get('csp_rr') ?? '') || 2,
+    reasons:      [],
+    id:           'url',
+    tier:         'SILVER',
+    confidence:   0,
+  };
+  const trail = parseFloat(p.get('csp_trail') ?? '');
+  if (isFinite(trail) && trail > 0) sig.trailActivate = trail;
+  return sig;
+}
+
+async function autostartFromUrl(): Promise<void> {
+  const sig = readSignalFromUrl();
+  if (!sig) return;
+
+  // Strip csp_* params so a refresh doesn't re-trigger the draw
+  const url = new URL(window.location.href);
+  let stripped = false;
+  for (const key of Array.from(url.searchParams.keys())) {
+    if (key.startsWith('csp_')) { url.searchParams.delete(key); stripped = true; }
+  }
+  if (stripped) window.history.replaceState(null, '', url.toString());
+
+  // Wait for the TV chart UI to mount before injecting
+  await waitFor('[data-name="chart-container"], .chart-container, #chart-area', 20000);
+  await sleep(3000); // give the chart data time to load
+
+  const r = await drawSignalOnTV(sig as Signal);
+  console.log('[CryptoSignal] URL autostart draw:', r);
+}
+
+autostartFromUrl().catch(e =>
+  console.error('[CryptoSignal] autostartFromUrl error:', e)
+);
+
 // Announce content script is ready
 browser.runtime.sendMessage({ type: 'TV_CONTENT_READY', url: window.location.href }).catch(() => {});
