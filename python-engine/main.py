@@ -2292,6 +2292,7 @@ async def run_analysis(pair: str, tf: str):
             except Exception as bpe:
                 log.debug(f"Bear pullback error {pair} {tf}: {bpe}")
 
+        # BB_RANGE and EMA_TREND_FOLLOW: backtest below threshold — not deployed
         # ── Pump Exhaustion SHORT — DISABLED ────────────────────────────────────
         # Lifetime record: 0W/6L — consistently loses regardless of ML threshold.
         # Strategy fires on first red 4h candle after pump, but in a volatile market
