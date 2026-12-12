@@ -771,10 +771,33 @@ def get_performance():
     return get_performance_stats()
 
 
+@app.get("/square-queue")
+def get_square_queue():
+    """
+    Pending Binance Square Write-to-Earn posts.
+    Formatted with cashtags + referral link, ready to copy-paste.
+    """
+    try:
+        from square_poster import get_queue
+        return {'posts': get_queue(), 'count': len(get_queue())}
+    except Exception as e:
+        return {'posts': [], 'count': 0, 'error': str(e)}
+
+
+@app.post("/square-queue/{post_id}/mark-posted")
+def mark_square_posted(post_id: str):
+    """Mark a Square post as done so it clears from the queue."""
+    try:
+        from square_poster import mark_posted
+        mark_posted(post_id)
+        return {'ok': True}
+    except Exception as e:
+        return {'ok': False, 'error': str(e)}
+
+
 @app.get("/ai-status")
 def get_ai_status():
-    """
-    Latest AI watchdog report — polled by the performance board.
+    """Latest AI watchdog report — polled by the performance board.
     Written by ai_watchdog.py every 15 min to ai_status.json.
     Returns empty structure when watchdog hasn't run yet.
     """

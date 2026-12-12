@@ -168,6 +168,17 @@ def _send_signal(sig: dict):
                      f"{sig.get('timeframe')} {sig.get('tier')} {sig.get('confidence')}%")
         else:
             log.warning(f"[TG] Signal send failed: {sig.get('pair')} {sig.get('id','')[:8]}")
+
+        # ── Binance Square Write-to-Earn auto-queue ───────────────────────────
+        # Formats signal as a Binance Square post with cashtags + referral link
+        # and sends it to Telegram as copy-ready text.
+        # You copy → paste into binance.com/en/square → earn 20-50% of reader fees.
+        try:
+            from square_poster import on_new_signal as _sq_post
+            _sq_post(sig)
+        except Exception as _sqe:
+            log.debug(f'[Square] queue failed: {_sqe}')
+
     except Exception as e:
         log.warning(f"[TG] Signal notification error: {e}")
 
