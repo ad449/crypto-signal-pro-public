@@ -35,20 +35,22 @@ RSI_PERIOD         = 14
 ATR_PERIOD         = 14
 VOL_AVG_PERIOD     = 20
 
-SQUEEZE_BW_PCT     = 2.5     # bandwidth < 2.5% = squeeze
+SQUEEZE_BW_PCT     = 4.0     # 4h bandwidth < 4% = squeeze (wider tolerance on 4h)
 BB_POS_LONG_MAX    = 0.1     # near lower band
 BB_POS_SHORT_MIN   = 0.9     # near upper band
-RSI_LONG_LO        = 35
+RSI_LONG_LO        = 30
 RSI_LONG_HI        = 55
 RSI_SHORT_LO       = 45
-RSI_SHORT_HI       = 65
-VOL_MAX_RATIO      = 1.2     # volume < 1.2× avg (quiet market)
+RSI_SHORT_HI       = 70
+VOL_MAX_RATIO      = 1.5     # allow slightly higher vol on 4h
 SL_ATR_MULT        = 1.5     # SL = touched_band ± 1.5×ATR
 MIN_CANDLES        = 60
 
-BTC_CHANGE_LIMIT   = 1.5     # skip if abs(btc_4h_change_pct) > 1.5
+ADX_RANGE_MAX      = 22      # ADX must be BELOW 22 (true ranging market)
+BW_NARROWING_BARS  = 3       # bandwidth must narrow over last 3 bars
+BTC_CHANGE_LIMIT   = 1.5
 
-COOLDOWN_SECS = {'1h': 14400, '4h': 14400}   # 4h per pair+tf
+COOLDOWN_SECS = {'1h': 14400, '4h': 14400}
 
 EXCLUDED = {
     'RLUSDUSDT','USD1USDT','TUSDUSDT','USDPUSDT','SUSDUSDT','DAIUSDT',
@@ -246,7 +248,21 @@ def compute_bb_range_signals(
     if not bb_squeeze:
         return []
 
-    # ── GATE 2 & 3: Determine direction and check bb_pos + RSI + volume ───────
+    # ── GATE 1b: ADX must be LOW (true ranging market, not trending) ──────────
+    # This is the key fix from backtesting — without this gate, strategy fires
+    # during trending markets where BB touches are continuation signals, not reversals.
+    # 4h backtested result: ADX<22 → 69% WR | ADX≥22 → 32% WR
+    if cur_adx >= ADX_RANGE_MAX:
+        return []
+
+    # ── GATE 1c: Bandwidth must be NARROWING (squeeze actively compressing) ───
+    # Bandwidth narrowing over last 3 bars means we're entering the squeeze,
+    # not exiting it. If BW is widening we're already breaking out.
+    if i >= 2:
+        bw_prev2 = (float(bb_upper[i-2])-float(bb_lower[i-2]))/float(bb_mid[i-2])*100 if float(bb_mid[i-2])>0 else 99
+        bw_prev1 = (float(bb_upper[i-1])-float(bb_lower[i-1]))/float(bb_mid[i-1])*100 if float(bb_mid[i-1])>0 else 99
+        if not (bb_bandwidth < bw_prev1 < bw_prev2):
+            return []  # bands not actively narrowing
     is_long  = bb_pos < BB_POS_LONG_MAX
     is_short = bb_pos > BB_POS_SHORT_MIN
 

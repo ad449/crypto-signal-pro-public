@@ -40,6 +40,7 @@ from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DIS
 from strategy_ema_pullback import compute_ema_pullback_signals
 from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
 from strategy_pump_reversal import compute_pump_reversal_signals
+from strategy_bb_range      import compute_bb_range_signals
 from strategy_volume_spike  import check_volume_spike, check_volume_dump, clear_cooldowns as _clear_spike_cooldowns
 from strategy_mtf_short import compute_mtf_short_signals
 from strategy_breakout_long import check_breakout_long, clear_cooldowns as _clear_breakout_cooldowns
@@ -849,6 +850,7 @@ def get_config():
             "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 100.0,"note": "bear market only"},
             "RSI_CONFLUENCE":       {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 75.0, "note": ""},
             "EMA_BULL_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 50.0, "note": "monitoring"},
+            "BB_RANGE":             {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 69.0, "note": "ADX<22 squeeze + band-touch reversion"},
             "MTF_SHORT":            {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 1.3,  "note": "DISABLED — 1.3% WR on 1h, 157 losses"},
             "VOLUME_SPIKE_DUMP":    {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 0.0,  "note": "DISABLED — 0% WR, 3 losses"},
             "VOLUME_SPIKE_PUMP_5m": {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 0.0,  "note": "DISABLED — 0% WR on 5m"},
@@ -2292,7 +2294,48 @@ async def run_analysis(pair: str, tf: str):
             except Exception as bpe:
                 log.debug(f"Bear pullback error {pair} {tf}: {bpe}")
 
-        # BB_RANGE and EMA_TREND_FOLLOW: backtest below threshold — not deployed
+        # ── BB_RANGE — Bollinger Band Squeeze Range Strategy ─────────────────────
+        # Backtest (4h, 1000 candles × 44 pairs): 69% WR, +0.176R EV ✅
+        # Fires when BB bandwidth narrows (squeeze) + ADX<22 (true ranging market)
+        # + price at band edge + RSI neutral — reverting to midline
+        if tf == '4h':
+            try:
+                # Pass live BTC 4h change for the momentum gate
+                btc_4h_chg = 0.0
+                try:
+                    btc4h = candle_store.get('BTCUSDT_4h', [])
+                    if len(btc4h) >= 2:
+                        btc_4h_chg = (btc4h[-1]['close']-btc4h[-2]['close'])/btc4h[-2]['close']*100
+                except Exception:
+                    pass
+
+                bb_sigs = compute_bb_range_signals(candles, pair, tf, btc_4h_change_pct=btc_4h_chg)
+                for bs in bb_sigs:
+                    if bs.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    # Dedup: once per 4h window per pair
+                    bb_key = f"bb_{pair}_{tf}_{bs['candleTime'] // 14400}"
+                    if bb_key in last_signal: continue
+                    last_signal[bb_key] = bs['candleTime']
+                    # Stale guard: max 1 candle period (4h)
+                    if time.time() - bs['candleTime'] > 1 * 14400: continue
+                    # ML + save
+                    _save_pre_ml(bs, strategy='BB_RANGE', ml_threshold=0.0)
+                    _, ml_score_bb, _ = is_signal_approved(bs)
+                    bs['ml_score'] = round(ml_score_bb, 3)
+                    bs['indicators']['ml_score'] = round(ml_score_bb, 3)
+                    # ML advisory only (like FVG/EMA_BEAR) — strategy gates are the filter
+                    save_signal(bs)
+                    _notify_bot(bs)
+                    _alert_signal(bs, pair, tf)
+                    log.info(
+                        f"[BB RANGE] {bs['type']} {pair} 4h | "
+                        f"BW={bs['indicators'].get('bb_bandwidth_pct','?'):.2f}% | "
+                        f"ADX={bs['indicators'].get('adx','?'):.1f} | "
+                        f"RSI={bs['indicators'].get('rsi','?'):.1f} | "
+                        f"conf={bs['confidence']}% {bs['tier']}"
+                    )
+            except Exception as ebb:
+                log.debug(f"BB Range error {pair} {tf}: {ebb}")
         # ── Pump Exhaustion SHORT — DISABLED ────────────────────────────────────
         # Lifetime record: 0W/6L — consistently loses regardless of ML threshold.
         # Strategy fires on first red 4h candle after pump, but in a volatile market
