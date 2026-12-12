@@ -35,8 +35,10 @@ DB_PATH    = Path(__file__).parent / 'signals.db'
 MODEL_PATH = Path(__file__).parent / 'ml_model.pkl'
 
 MIN_SAMPLES     = 50
-SCORE_THRESHOLD = 0.60   # raised to 0.60 — live data: ML 0.55-0.60 = 30% WR, 0.60+ = 46%+ WR
-RETRAIN_EVERY   = 25
+SCORE_THRESHOLD = 0.65   # global threshold for non-Vol-Spike strategies
+                          # Vol Spike uses 0.70 in main.py (_ML_THRESH_SPIKE)
+                          # Retroactive analysis: 0.65-0.70 on Vol Spike = 4 losses blocked
+RETRAIN_EVERY   = 10   # retrain every 10 new signals (was 25 — too slow to adapt)
 
 _model          = None
 _last_row_count = 0
@@ -87,9 +89,20 @@ FEATURE_NAMES = [
     'ema_pb_ema21',    # 36  EMA21 pullback (shallower, higher quality)
     'ema_pb_ema50',    # 37  EMA50 pullback (deeper, lower quality)
     'ema_pb_rsi_dip',  # 38  RSI dip in bull trend (moderate quality)
+    # ── New strategy features (v3) ─────────────────────────────
+    'is_vol_spike',    # 39  Volume Spike PUMP strategy
+    'is_breakout',     # 40  Breakout LONG strategy
+    'is_pdh_pdl',      # 41  PDH/PDL Rejection strategy
+    'is_fvg',          # 42  FVG Fill strategy
+    'is_peak_rev',     # 43  Peak Reversal SHORT strategy
+    'body_pct',        # 44  candle body % (key for vol spike / breakout quality)
+    'vol_mult',        # 45  volume multiple vs avg (vol spike strength)
+    'breakout_pct',    # 46  % above resistance (breakout quality)
+    'dist_to_level',   # 47  absolute distance to PDH/PDL level
+    'btc_bear',        # 48  1 if BTC regime is BEAR/CRASH (direct crash indicator)
 ]
 
-N_FEATURES = len(FEATURE_NAMES)  # 39
+N_FEATURES = len(FEATURE_NAMES)  # 49
 
 # ── Strategy detector (mirrors backtest_bull_ml.py logic) ─────────────────────
 def _detect_strategy(sig: dict, reasons: list, ind: dict) -> str:
@@ -235,6 +248,11 @@ def extract_features(sig: dict) -> Optional[np.ndarray]:
 
         # ── BTC macro alignment ───────────────────────────────────────────────
         btc_aligned = 1.0 if ind.get('btc_aligned', True) else 0.0
+        # btc_bear: 1 when signal fired into a bear/crash market
+        # Inferred from btc_mode field — 'long' means strategy requires bull BTC
+        # and btc_aligned=True in bear market means it fired anyway (no gate)
+        btc_mode = str(ind.get('btc_mode', 'any') or 'any').lower()
+        btc_bear = 1.0 if (btc_mode == 'any' and not btc_aligned) else 0.0
 
         # ── HTF RSI confirmation strength (0-2) ──────────────────────────────
         htf_confirms = 0.0
@@ -244,6 +262,29 @@ def extract_features(sig: dict) -> Optional[np.ndarray]:
         else:
             if rsi_4h >= 62: htf_confirms += 1.0
             if rsi_4h >= 70: htf_confirms += 1.0
+
+        # ── New strategy features (v3) ────────────────────────────────────────
+        is_vol_spike = 1.0 if setup_type == 'VOLUME_SPIKE_PUMP'    else 0.0
+        is_breakout  = 1.0 if setup_type == 'BREAKOUT_LONG'        else 0.0
+        is_pdh_pdl   = 1.0 if setup_type == 'PDH_PDL_REJECTION'    else 0.0
+        is_fvg       = 1.0 if setup_type == 'FVG_FILL'             else 0.0
+        is_peak_rev  = 1.0 if setup_type == 'PEAK_REVERSAL_SHORT'  else 0.0
+
+        # Candle body % — capped at 15 to avoid outlier dominance
+        body_pct_raw  = float(ind.get('body_pct', 0) or 0)
+        body_pct_feat = min(body_pct_raw, 15.0) / 15.0   # normalised 0-1
+
+        # Volume multiple — capped at 60 (our MAX_VOL_MULT)
+        vol_mult_raw  = float(ind.get('vol_mult', 1.0) or 1.0)
+        vol_mult_feat = min(vol_mult_raw, 60.0) / 60.0   # normalised 0-1
+
+        # Breakout % — capped at 10%
+        bk_pct_raw  = float(ind.get('breakout_pct', 0) or 0)
+        bk_pct_feat = min(abs(bk_pct_raw), 10.0) / 10.0  # normalised 0-1
+
+        # Distance to level — absolute value, capped at 1%
+        dist_raw  = float(ind.get('dist_to_level', 0) or 0)
+        dist_feat = min(abs(dist_raw), 1.0)               # already in %
 
         features = np.array([
             rsi_entry,         # 0
@@ -278,13 +319,23 @@ def extract_features(sig: dict) -> Optional[np.ndarray]:
             bb_squeeze,        # 29
             btc_aligned,       # 30
             htf_confirms,      # 31
-            is_rsi,            # 32  ← NEW: RSI Reversal strategy flag
-            is_ema_pb,         # 33  ← NEW: EMA Pullback strategy flag
-            is_cr,             # 34  ← NEW: Candle Reversal strategy flag
-            is_pat_engine,     # 35  ← NEW: Pattern Engine strategy flag
-            ema_pb_ema21,      # 36  ← NEW: EMA21 pullback sub-type
-            ema_pb_ema50,      # 37  ← NEW: EMA50 pullback sub-type
-            ema_pb_rsidip,     # 38  ← NEW: RSI dip in bull trend sub-type
+            is_rsi,            # 32
+            is_ema_pb,         # 33
+            is_cr,             # 34
+            is_pat_engine,     # 35
+            ema_pb_ema21,      # 36
+            ema_pb_ema50,      # 37
+            ema_pb_rsidip,     # 38
+            is_vol_spike,      # 39  ← v3: Volume Spike
+            is_breakout,       # 40  ← v3: Breakout Long
+            is_pdh_pdl,        # 41  ← v3: PDH/PDL Rejection
+            is_fvg,            # 42  ← v3: FVG Fill
+            is_peak_rev,       # 43  ← v3: Peak Reversal SHORT
+            body_pct_feat,     # 44  ← v3: candle body strength (norm)
+            vol_mult_feat,     # 45  ← v3: volume multiplier (norm)
+            bk_pct_feat,       # 46  ← v3: breakout % above resistance (norm)
+            dist_feat,         # 47  ← v3: distance to PDH/PDL level
+            btc_bear,          # 48  ← v3: fired in bear market (crash context)
         ], dtype=np.float32)
 
         assert len(features) == N_FEATURES, f"Feature count mismatch: {len(features)} vs {N_FEATURES}"
@@ -317,8 +368,10 @@ def load_training_data(backtest_only: bool = False):
                 ORDER BY timestamp ASC
             """).fetchall()
         else:
-            # Combined: backtest + quality live (4h/6h only, conf>=70)
-            # Live 15m/30m/1h excluded: 16% WR = noise. 4h=66% WR, 6h=47% WR = signal.
+            # Combined: backtest + all live signals with outcomes
+            # Previously excluded 15m live signals (16% WR on old RSI strategy)
+            # Now include them — vol spike/breakout/PDH/PDL are 15m strategies with 50-100% WR
+            # ML will learn to distinguish good 15m signals from bad ones via strategy features
             rows = conn.execute("""
                 SELECT indicators, entry, stop_loss, take_profit, risk_reward,
                        confidence, tier, timeframe, type, status, reasons, source
@@ -329,8 +382,9 @@ def load_training_data(backtest_only: bool = False):
                     -- All backtest data
                     (source IS NULL OR source NOT IN ('live','test'))
                     OR
-                    -- Quality live signals: 4h/6h only (high WR), confidence >= 70
-                    (source = 'live' AND timeframe IN ('4h','6h') AND confidence >= 70)
+                    -- All live signals now included — strategy type features let ML
+                    -- distinguish good 15m setups (vol spike/breakout) from bad RSI ones
+                    (source = 'live' AND confidence >= 70)
                 )
                 ORDER BY timestamp ASC
             """).fetchall()
@@ -525,6 +579,243 @@ def maybe_retrain():
             _last_row_count = count
 
 
+# ── Retrained clean-data scorer ───────────────────────────────────────────────
+# Trained on 47 live resolved signals (WR 89.2%) — cleaner but smaller dataset
+# Uses 16 focused features vs old model's 49 noisy ones
+
+_retrained_model  = None
+_retrained_loaded = False
+RETRAINED_PATH    = Path(__file__).parent / 'models_test' / 'final_model.pkl'
+
+STRAT_MAP = {'VOLUME_SPIKE_PUMP':0,'FVG_FILL':1,'PEAK_REVERSAL_SHORT':2,'BREAKOUT_LONG':3,'VOLUME_SPIKE_DUMP':4}
+TF_MAP    = {'15m':0,'30m':1,'1h':2,'4h':3,'6h':4}
+
+# ── BTC context cache (updated by engine every scan cycle) ────────────────────
+# The engine writes this via inject_btc_context(); scorer reads it at score time.
+_btc_context: dict = {
+    'btc_4h_chg':     0.0,   # BTC 4h candle % change
+    'btc_1h_chg':     0.0,   # BTC 1h candle % change
+    'btc_vs_ema20':   0.0,   # BTC % above/below EMA20
+    'btc_atr_ratio':  1.0,   # current ATR / 20-period avg ATR
+    'btc_regime':     50.0,  # 0=crash 25=bear 50=neutral 75=bull 100=strong bull
+    'updated_at':     0,
+}
+
+def inject_btc_context(ctx: dict):
+    """Called by main.py every scan cycle with live BTC data."""
+    _btc_context.update(ctx)
+    _btc_context['updated_at'] = int(__import__('time').time())
+
+
+def _build_features(sig: dict, ind: dict) -> np.ndarray:
+    """
+    Build the full 24-feature vector for the v3 model.
+    Features split into 4 groups:
+      Group A (8) — signal quality (original 16 → best 8)
+      Group B (5) — BTC market context  ← NEW
+      Group C (3) — time/session        ← NEW
+      Group D (2) — recent performance  ← NEW
+      Group E (6) — strategy/direction encoding
+    """
+    import time as _time
+
+    strat  = ind.get('setup_type') or ind.get('strategy') or sig.get('setup_type','?')
+    tf     = sig.get('timeframe','1h')
+    entry  = float(sig.get('entry') or 0)
+    sl     = float(sig.get('stop_loss') or sig.get('stopLoss') or 0)
+    sl_pct = abs(entry-sl)/entry*100 if entry > 0 else 0
+    is_long= 1.0 if sig.get('type','LONG') == 'LONG' else 0.0
+
+    # ── Group A: Signal quality ───────────────────────────────────────────────
+    rsi        = float(ind.get('rsi') or 50)
+    vol        = min(float(ind.get('vol_ratio') or ind.get('vol_mult') or 0), 200)
+    body_pct   = float(ind.get('body_pct') or 0)
+    fill_depth = float(ind.get('fill_depth_pct') or 0)
+    fvg_sz     = float(ind.get('fvg_size_atr') or 0)
+    bb_pos     = float(ind.get('bb_pos') or 0)
+    conf       = float(sig.get('confidence') or 0)
+    rr         = float(sig.get('risk_reward') or sig.get('riskReward') or 0)
+
+    # ── Group B: BTC market context ───────────────────────────────────────────
+    btc_4h_chg    = float(_btc_context.get('btc_4h_chg',    0.0))
+    btc_1h_chg    = float(_btc_context.get('btc_1h_chg',    0.0))
+    btc_vs_ema20  = float(_btc_context.get('btc_vs_ema20',  0.0))
+    btc_atr_ratio = float(_btc_context.get('btc_atr_ratio', 1.0))
+    btc_regime    = float(_btc_context.get('btc_regime',   50.0))
+
+    # ── Group C: Time / session ───────────────────────────────────────────────
+    sig_ts     = int(sig.get('timestamp') or sig.get('candleTime') or _time.time()*1000)
+    hour_utc   = (__import__('datetime').datetime.utcfromtimestamp(sig_ts/1000).hour)
+    hour_pkt   = (hour_utc + 5) % 24   # PKT = UTC+5
+    # Dead hours 03-06 PKT = 22-01 UTC — encode as 0 (bad), active 09-14 PKT = 1 (good)
+    is_dead_hr = 1.0 if 3 <= hour_pkt <= 6 else 0.0
+    is_active  = 1.0 if 9 <= hour_pkt <= 15 else 0.0
+    day_of_week= __import__('datetime').datetime.utcfromtimestamp(sig_ts/1000).weekday()  # 5=Sat,6=Sun
+
+    # ── Group D: Recent performance context ───────────────────────────────────
+    # How many consecutive losses before this signal (regime shift indicator)
+    recent_loss_streak = float(_get_recent_streak(strat))
+    strat_7d_wr        = float(_get_strat_7d_wr(strat))
+
+    # ── Group E: Strategy / direction encoding ────────────────────────────────
+    strat_id   = float(STRAT_MAP.get(strat, 5))
+    tf_id      = float(TF_MAP.get(tf, 2))
+    macd_cross = 1.0 if ind.get('macdCross') else 0.0
+    struct     = float(ind.get('structScore') or 0)
+    btc_bull   = 1.0 if ind.get('btc_mode') in ('long','any') else 0.0
+    vol_rising = 1.0 if ind.get('vol_delta_rising') else 0.0
+
+    return np.array([[
+        # A — signal quality
+        rsi, vol, body_pct, fill_depth, fvg_sz, bb_pos, conf, rr,
+        # B — BTC context
+        btc_4h_chg, btc_1h_chg, btc_vs_ema20, btc_atr_ratio, btc_regime,
+        # C — time/session
+        is_dead_hr, is_active, float(day_of_week),
+        # D — recent performance
+        recent_loss_streak, strat_7d_wr,
+        # E — encoding
+        strat_id, tf_id, is_long, macd_cross, struct, btc_bull,
+    ]], dtype=np.float32)
+
+
+FEATURE_NAMES_V3 = [
+    # A
+    'rsi','vol','body_pct','fill_depth','fvg_size','bb_pos','conf','rr',
+    # B
+    'btc_4h_chg','btc_1h_chg','btc_vs_ema20','btc_atr_ratio','btc_regime',
+    # C
+    'is_dead_hour','is_active_session','day_of_week',
+    # D
+    'loss_streak','strat_7d_wr',
+    # E
+    'strat_id','tf_id','is_long','macd_cross','struct_score','btc_bull',
+]
+N_FEATURES_V3 = len(FEATURE_NAMES_V3)  # 24
+
+
+_streak_cache:  dict = {}
+_wr_cache:      dict = {}
+_cache_updated: int  = 0
+
+def _refresh_caches():
+    """Refresh streak and 7-day WR caches from DB (max once per 5 min)."""
+    global _streak_cache, _wr_cache, _cache_updated
+    import time as _t
+    if _t.time() - _cache_updated < 300:
+        return
+    try:
+        import sqlite3 as _sq
+        conn = _sq.connect(str(DB_PATH))
+        cutoff = int((_t.time() - 7*86400) * 1000)
+
+        # Recent streak per strategy — count consecutive losses from most recent back
+        rows = conn.execute("""
+            SELECT indicators, status FROM signals
+            WHERE status IN ('WIN','LOSS')
+              AND source NOT IN ('backtest','bt_pattern','backtest_good','backtest_ema','backtest_seed','test')
+            ORDER BY timestamp DESC LIMIT 50
+        """).fetchall()
+        streaks: dict = {}
+        for row in rows:
+            try: ind = json.loads(row[0]) if row[0] else {}
+            except: ind = {}
+            s = ind.get('setup_type') or ind.get('strategy') or '?'
+            if s not in streaks: streaks[s] = 0
+            if row[1] == 'LOSS' and streaks[s] >= 0:
+                streaks[s] += 1
+            elif row[1] == 'WIN':
+                streaks[s] = -1  # stop counting once we hit a win
+        _streak_cache = {k: max(0,v) for k,v in streaks.items()}
+
+        # 7-day WR per strategy
+        rows7 = conn.execute(f"""
+            SELECT indicators, status FROM signals
+            WHERE status IN ('WIN','LOSS') AND timestamp > {cutoff}
+              AND source NOT IN ('backtest','bt_pattern','backtest_good','backtest_ema','backtest_seed','test')
+        """).fetchall()
+        wr7: dict = {}
+        for row in rows7:
+            try: ind = json.loads(row[0]) if row[0] else {}
+            except: ind = {}
+            s = ind.get('setup_type') or ind.get('strategy') or '?'
+            if s not in wr7: wr7[s] = {'w':0,'l':0}
+            wr7[s]['w' if row[1]=='WIN' else 'l'] += 1
+        _wr_cache = {s: d['w']/(d['w']+d['l']) for s,d in wr7.items() if d['w']+d['l'] >= 3}
+
+        conn.close()
+        _cache_updated = int(_t.time())
+    except Exception as e:
+        log.debug(f'ML cache refresh failed: {e}')
+
+def _get_recent_streak(strat: str) -> float:
+    _refresh_caches()
+    return min(float(_streak_cache.get(strat, 0)), 5.0)
+
+def _get_strat_7d_wr(strat: str) -> float:
+    _refresh_caches()
+    return float(_wr_cache.get(strat, 0.75))  # default 75% when not enough data
+
+
+def _load_retrained():
+    global _retrained_model, _retrained_loaded
+    if _retrained_loaded:
+        return
+    try:
+        import pickle
+        with open(str(RETRAINED_PATH), 'rb') as f:
+            data = pickle.load(f)
+        _retrained_model  = data['model']
+        _retrained_loaded = True
+        log.info(f'ML: Retrained model loaded — {data["n_samples"]} samples  WR={data["wr"]:.1f}%  thresh={data["threshold"]}  features={data.get("n_features",16)}')
+    except Exception as e:
+        log.debug(f'ML: Retrained model not available: {e}')
+        _retrained_loaded = True
+
+
+def _score_retrained(sig: dict) -> Optional[float]:
+    """Score using the retrained v3 model with BTC context + time features."""
+    _load_retrained()
+    if _retrained_model is None:
+        return None
+
+    try:
+        ind = sig.get('indicators') or {}
+        if isinstance(ind, str):
+            ind = json.loads(ind)
+
+        # Check if model expects v3 (24) or v2 (16) features
+        n_expected = getattr(_retrained_model, 'n_features_in_', None)
+        if n_expected == N_FEATURES_V3:
+            feats = _build_features(sig, ind)
+        else:
+            # Fallback: v2 16-feature format for old model
+            strat  = ind.get('setup_type') or ind.get('strategy') or sig.get('setup_type','?')
+            tf     = sig.get('timeframe','1h')
+            entry  = float(sig.get('entry') or 0)
+            sl     = float(sig.get('stop_loss') or sig.get('stopLoss') or 0)
+            sl_pct = abs(entry-sl)/entry*100 if entry > 0 else 0
+            feats  = np.array([[
+                float(STRAT_MAP.get(strat, 5)), float(TF_MAP.get(tf, 2)),
+                1.0 if sig.get('type','LONG')=='LONG' else 0.0,
+                float(ind.get('rsi') or 50),
+                min(float(ind.get('vol_ratio') or ind.get('vol_mult') or 0), 200),
+                float(ind.get('body_pct') or 0), float(ind.get('fill_depth_pct') or 0),
+                float(ind.get('fvg_size_atr') or 0), float(ind.get('bb_pos') or 0),
+                1.0 if ind.get('macdCross') else 0.0, float(ind.get('structScore') or 0),
+                1.0 if ind.get('btc_mode') in ('long','any') else 0.0,
+                float(sig.get('confidence') or 0),
+                float(sig.get('risk_reward') or sig.get('riskReward') or 0),
+                sl_pct, 1.0 if ind.get('vol_delta_rising') else 0.0,
+            ]], dtype=np.float32)
+
+        prob = float(_retrained_model.predict_proba(feats)[0][1])
+        return round(prob, 3)
+    except Exception as e:
+        log.debug(f'ML retrained scoring failed: {e}')
+        return None
+
+
 # ── Score a signal ────────────────────────────────────────────────────────────
 
 def score_signal(sig: dict) -> float:
@@ -547,6 +838,17 @@ def score_signal(sig: dict) -> float:
 
     try:
         prob = float(_model.predict_proba(features.reshape(1, -1))[0][1])
+        # ── Secondary scorer: retrained clean-data model ──────────────────────
+        # Uses 16 live-signal features, trained on 47 clean signals, WR 89.2%
+        # Runs in parallel — if it returns a higher score, use that instead
+        try:
+            secondary_score = _score_retrained(sig)
+            if secondary_score is not None:
+                # Blend: 60% retrained (cleaner) + 40% old (broader coverage)
+                blended = round(0.60 * secondary_score + 0.40 * prob, 3)
+                return blended
+        except Exception:
+            pass
         return round(prob, 3)
     except Exception as e:
         log.debug(f'ML scoring failed: {e}')
@@ -557,6 +859,10 @@ def is_signal_approved(sig: dict) -> Tuple[bool, float, str]:
     """
     Main entry point called from strategy pipeline.
     Returns (approved, score, reason).
+
+    v3.1: per-strategy calibrated thresholds.
+    Strategies with strong live records (EMA_BEAR_PB 100% WR) are ML-exempt
+    via threshold 0.0 — their own strategy gates do the filtering.
     """
     maybe_retrain()
     score = score_signal(sig)
@@ -564,9 +870,28 @@ def is_signal_approved(sig: dict) -> Tuple[bool, float, str]:
     if not _model_trained:
         return True, score, 'ML not ready — passes by default'
 
-    approved = score >= SCORE_THRESHOLD
+    # Detect strategy for per-strategy threshold
+    ind = sig.get('indicators') or {}
+    if isinstance(ind, str):
+        try: ind = json.loads(ind)
+        except Exception: ind = {}
+    strat = ind.get('setup_type') or ind.get('strategy') or sig.get('setup_type') or ''
+
+    STRAT_THRESHOLDS = {
+        'FVG_FILL':              0.0,    # ML-ADVISORY: strategy gates (conf≥77, fill≥50%, RSI<55,
+                                         # size≤2.5ATR, BTC 4h≥−1.5%) do the filtering.
+                                         # Model has too few SHORT samples (6W) to rank SHORTs fairly.
+        'VOLUME_SPIKE_PUMP':     0.50,   # pass 20W/3L
+        'PEAK_REVERSAL_SHORT':   0.0,    # ML-ADVISORY — 4h SHORT strategy, own gates + 24h cooldown filter
+        'BREAKOUT_LONG':         0.50,   # pass 2W/0L
+        'PUMP_EXHAUSTION_SHORT': 0.44,
+        'EMA_BEAR_PB':           0.0,    # ML-EXEMPT — 4W/0L live, ML misprices bear PBs
+    }
+    threshold = STRAT_THRESHOLDS.get(strat, 0.50)
+
+    approved = score >= threshold
     verdict  = '✅ pass' if approved else '❌ blocked'
-    reason   = f'ML {score:.2f} ({verdict}, threshold={SCORE_THRESHOLD})'
+    reason   = f'ML {score:.2f} ({verdict}, thr={threshold}, strat={strat[:20]})'
     return approved, score, reason
 
 

@@ -1,18 +1,16 @@
- """
-guard.py — Position Guard Bot
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+"""
+guard.py — Position Guard Bot  [TRAIL-ONLY MODE]
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 You open trades manually on Binance.
 This guard runs in the background and:
 
   1. Detects all your open futures positions
-  2. Finds the matching signal from the engine
-     (by pair + timeframe + entry time)
-  3. Monitors price every 3 seconds
-  4. Auto-closes via MARKET order when:
-       🛑 SL hits (stop loss)
-       ✅ TP hits (take profit)
-       🎯 Trailing stop activates and reverses
+  2. Monitors price every 3 seconds
+  3. ONLY trailing stop is active — NO fixed SL, NO TP
+     🎯 Trail activates once price moves TRAIL_ACTIVATE_PCT in your favour
+     🎯 Trail follows price with TRAIL_GAP_PCT gap
+     🎯 When price reverses past the trail → MARKET close
 
 NO paper mode — this is REAL trading only.
 Only runs when you have open positions.
@@ -20,7 +18,6 @@ Only runs when you have open positions.
 Run:
     python3 guard.py              # start guard
     python3 guard.py --status     # show current state
-    python3 guard.py --stop       # stop guard
 
 Auto-start via systemd: crypto-signal-guard.service
 """
@@ -80,11 +77,11 @@ POLL_SEC    = 3       # price check interval
 SCAN_SEC    = 15      # position scan interval (check for new positions)
 HDR         = {"X-MBX-APIKEY": API_KEY}
 
-# Default SL/TP/Trail if no signal found (ATR-based fallback)
-DEFAULT_SL_PCT      = 0.008   # 0.8%
-DEFAULT_TP_RR       = 2.3     # 2.3× SL
-DEFAULT_TRAIL_R     = 1.8     # trail activates at +1.8R — price must move well in favour
-DEFAULT_TRAIL_GAP_R = 0.5     # trail follows 0.5R below peak
+# ── Trail-only mode defaults (% of entry price) ───────────────────────────────
+# Trail activates once price moves this % in your favour
+TRAIL_ACTIVATE_PCT  = 0.008   # 0.8% move in profit before trail locks in
+# Trail gap: how far behind the peak the trail stop sits
+TRAIL_GAP_PCT       = 0.005   # 0.5% gap from peak
 
 # ── Signed request helpers ─────────────────────────────────────────────────────
 def _post(path: str, params: dict) -> dict:
@@ -171,50 +168,25 @@ def find_signal_for_position(pos: dict) -> Optional[dict]:
         log.warning(f"Signal lookup failed: {e}")
     return None
 
-# ── Build SL/TP levels for a position ─────────────────────────────────────────
+# ── Build trail levels for a position (trail-only, no SL/TP) ──────────────────
 def build_levels(pos: dict, sig: Optional[dict]) -> dict:
     """
-    Return SL, TP, trail_activate, trail_gap for this position.
-    Uses signal levels if available, otherwise ATR-based defaults.
+    Trail-only mode: compute trail_act and trail_gap purely from entry price %.
+    SL and TP are unused — set to 0 as sentinels so PositionGuard skips them.
     """
     entry   = pos["entry"]
     is_long = pos["side"] == "LONG"
 
-    if sig:
-        sl         = float(sig["stopLoss"])
-        tp         = float(sig["takeProfit"])
-
-        # ── Sanity check: SL must be BELOW entry for LONG, ABOVE for SHORT ──
-        if is_long and sl >= entry:
-            log.warning(f"[{pos['symbol']}] Signal SL ${sl} is above entry ${entry} — using default")
-            sig = None
-        elif not is_long and sl <= entry:
-            log.warning(f"[{pos['symbol']}] Signal SL ${sl} is below entry ${entry} — using default")
-            sig = None
-
-    if sig:
-        sl         = float(sig["stopLoss"])
-        tp         = float(sig["takeProfit"])
-        trail_act  = float(sig.get("trailActivate") or
-                           (entry + 0.8 * abs(entry - sl) if is_long else
-                            entry - 0.8 * abs(entry - sl)))
-        trail_gap  = float(sig.get("trailDistance") or
-                           0.5 * abs(entry - sl))
-        source     = f"signal ({sig['tier']} {sig['timeframe']} {sig['confidence']}% conf)"
-    else:
-        sl_dist    = entry * DEFAULT_SL_PCT
-        sl         = entry - sl_dist if is_long else entry + sl_dist
-        tp         = entry + sl_dist * DEFAULT_TP_RR if is_long else entry - sl_dist * DEFAULT_TP_RR
-        trail_act  = entry + sl_dist * DEFAULT_TRAIL_R if is_long else entry - sl_dist * DEFAULT_TRAIL_R
-        trail_gap  = sl_dist * DEFAULT_TRAIL_GAP_R
-        source     = f"default ({DEFAULT_SL_PCT*100:.1f}% SL, {DEFAULT_TP_RR}R TP)"
+    trail_act = (entry * (1 + TRAIL_ACTIVATE_PCT)) if is_long else \
+                (entry * (1 - TRAIL_ACTIVATE_PCT))
+    trail_gap = entry * TRAIL_GAP_PCT
 
     return {
-        "sl":        sl,
-        "tp":        tp,
+        "sl":        0.0,          # disabled
+        "tp":        0.0,          # disabled
         "trail_act": trail_act,
         "trail_gap": trail_gap,
-        "source":    source,
+        "source":    f"trail-only (activate={TRAIL_ACTIVATE_PCT*100:.1f}% gap={TRAIL_GAP_PCT*100:.1f}%)",
     }
 
 # ── Per-position monitor thread ────────────────────────────────────────────────
@@ -235,7 +207,7 @@ class PositionGuard(threading.Thread):
         self.trail_gap = levels["trail_gap"]
 
         self.peak          = self.entry
-        self.trail_sl      = self.sl
+        self.trail_sl      = None   # set once trail activates
         self.trail_active  = False
         self.running       = True
         self.closed        = False
@@ -244,33 +216,10 @@ class PositionGuard(threading.Thread):
         self.running = False
 
     def run(self):
-        # ── Validate levels before starting ───────────────────────────────────
-        if self.is_long:
-            if self.sl >= self.entry:
-                log.error(f"[{self.symbol}] INVALID SL ${self.sl:.6g} >= entry ${self.entry:.6g} — recalculating")
-                sl_dist       = self.entry * DEFAULT_SL_PCT
-                self.sl       = self.entry - sl_dist
-                self.tp       = self.entry + sl_dist * DEFAULT_TP_RR
-                self.trail_act= self.entry + sl_dist * DEFAULT_TRAIL_R
-                self.trail_gap= sl_dist * DEFAULT_TRAIL_GAP_R
-                self.trail_sl = self.sl
-            if self.tp <= self.entry:
-                log.warning(f"[{self.symbol}] Invalid TP ${self.tp:.6g} <= entry — recalculating")
-                self.tp = self.entry + abs(self.entry - self.sl) * DEFAULT_TP_RR
-        else:
-            if self.sl <= self.entry:
-                log.error(f"[{self.symbol}] INVALID SL ${self.sl:.6g} <= entry ${self.entry:.6g} — recalculating")
-                sl_dist       = self.entry * DEFAULT_SL_PCT
-                self.sl       = self.entry + sl_dist
-                self.tp       = self.entry - sl_dist * DEFAULT_TP_RR
-                self.trail_act= self.entry - sl_dist * DEFAULT_TRAIL_R
-                self.trail_gap= sl_dist * DEFAULT_TRAIL_GAP_R
-                self.trail_sl = self.sl
-
         log.info(
-            f"[{self.symbol}] Guard started | {self.side} {self.qty} @ ${self.entry:.6g} | "
-            f"SL=${self.sl:.6g}  TP=${self.tp:.6g}  Trail@${self.trail_act:.6g} | "
-            f"Levels: {self.levels['source']}"
+            f"[{self.symbol}] 🟢 Trail-only guard started | {self.side} {self.qty} @ ${self.entry:.6g} | "
+            f"Trail activates @ ${self.trail_act:.6g} ({TRAIL_ACTIVATE_PCT*100:.1f}% from entry) | "
+            f"Gap = {TRAIL_GAP_PCT*100:.1f}% | NO SL | NO TP"
         )
 
         while self.running and not self.closed:
@@ -282,49 +231,45 @@ class PositionGuard(threading.Thread):
             pnl = (mark - self.entry) * self.qty if self.is_long else \
                   (self.entry - mark) * self.qty
 
-            # Update peak
+            # ── Update peak ──────────────────────────────────────────────────
             if self.is_long and mark > self.peak:
                 self.peak = mark
             elif not self.is_long and mark < self.peak:
                 self.peak = mark
 
-            # Activate trailing stop
+            # ── Activate trailing stop ───────────────────────────────────────
             if not self.trail_active:
-                if (self.is_long and mark >= self.trail_act) or \
+                if (self.is_long  and mark >= self.trail_act) or \
                    (not self.is_long and mark <= self.trail_act):
                     self.trail_active = True
-                    log.info(f"[{self.symbol}] 🎯 TRAILING STOP ACTIVATED @ ${mark:.6g}")
-
-            # Move trailing SL
-            if self.trail_active:
-                if self.is_long:
-                    new_sl = self.peak - self.trail_gap
-                    if new_sl > self.trail_sl:
-                        self.trail_sl = new_sl
+                    # Set initial trail SL at peak - gap
+                    self.trail_sl = (self.peak - self.trail_gap) if self.is_long else \
+                                    (self.peak + self.trail_gap)
+                    log.info(
+                        f"[{self.symbol}] 🎯 TRAILING STOP ACTIVATED @ ${mark:.6g} | "
+                        f"Trail SL = ${self.trail_sl:.6g}"
+                    )
                 else:
-                    new_sl = self.peak + self.trail_gap
-                    if new_sl < self.trail_sl:
-                        self.trail_sl = new_sl
+                    # Not yet activated — keep waiting, do NOT close
+                    time.sleep(POLL_SEC)
+                    continue
 
-            eff_sl = max(self.trail_sl, self.sl) if self.is_long else \
-                     min(self.trail_sl, self.sl)
+            # ── Move trailing SL with peak ───────────────────────────────────
+            if self.is_long:
+                new_sl = self.peak - self.trail_gap
+                if new_sl > self.trail_sl:
+                    self.trail_sl = new_sl
+            else:
+                new_sl = self.peak + self.trail_gap
+                if new_sl < self.trail_sl:
+                    self.trail_sl = new_sl
 
-            # ── Check SL ─────────────────────────────────────────────────────
-            sl_hit = (self.is_long  and mark <= eff_sl) or \
-                     (not self.is_long and mark >= eff_sl)
-            if sl_hit:
-                reason = f"TRAIL_STOP @ ${mark:.6g}" if self.trail_active else \
-                         f"STOP_LOSS @ ${mark:.6g}  (SL was ${eff_sl:.6g})"
-                close_position(self.symbol, self.qty, self.side, reason)
-                self._log_close(reason, mark, pnl)
-                self.closed = True
-                return
+            # ── Check trail stop hit ─────────────────────────────────────────
+            trail_hit = (self.is_long  and mark <= self.trail_sl) or \
+                        (not self.is_long and mark >= self.trail_sl)
 
-            # ── Check TP ─────────────────────────────────────────────────────
-            tp_hit = (self.is_long  and mark >= self.tp) or \
-                     (not self.is_long and mark <= self.tp)
-            if tp_hit:
-                reason = f"TAKE_PROFIT @ ${mark:.6g}  (TP was ${self.tp:.6g})"
+            if trail_hit:
+                reason = f"TRAIL_STOP @ ${mark:.6g}  (trail_sl=${self.trail_sl:.6g}  peak=${self.peak:.6g})"
                 close_position(self.symbol, self.qty, self.side, reason)
                 self._log_close(reason, mark, pnl)
                 self.closed = True
@@ -356,28 +301,30 @@ active_guards: dict[str, PositionGuard] = {}
 def show_status():
     now_pkt = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%H:%M PKT")
     print(f"\n{'='*55}")
-    print(f"  GUARD STATUS — {now_pkt}")
+    print(f"  GUARD STATUS (TRAIL-ONLY) — {now_pkt}")
     print(f"{'='*55}")
     print(f"  Active guards: {len(active_guards)}")
     for sym, g in active_guards.items():
         if not g.closed:
             mark = get_mark_price(sym) or g.entry
             pnl  = (mark-g.entry)*g.qty if g.is_long else (g.entry-mark)*g.qty
-            trail_str = f"  Trail_SL=${g.trail_sl:.6g}" if g.trail_active else ""
+            if g.trail_active and g.trail_sl is not None:
+                trail_str = f"  Trail_SL=${g.trail_sl:.6g}  Peak=${g.peak:.6g}"
+            else:
+                trail_str = f"  Activates@${g.trail_act:.6g}"
             print(f"\n  {sym} {g.side} {g.qty}")
             print(f"    Entry:   ${g.entry:.6g}")
             print(f"    Mark:    ${mark:.6g}")
             print(f"    PnL:     ${pnl:+.4f}")
-            print(f"    SL:      ${g.sl:.6g}")
-            print(f"    TP:      ${g.tp:.6g}")
-            print(f"    Trail:   {'ACTIVE' if g.trail_active else f'activates@${g.trail_act:.6g}'}{trail_str}")
+            print(f"    Trail:   {'🎯 ACTIVE' if g.trail_active else '⏳ waiting'}{trail_str}")
     print(f"{'='*55}")
 
 def run_guard():
     log.info("="*55)
-    log.info("  CRYPTO SIGNAL GUARD — REAL TRADING ONLY")
-    log.info("  Monitors open positions, auto-triggers SL/TP/Trail")
-    log.info("  You open trades manually → Guard protects them")
+    log.info("  CRYPTO SIGNAL GUARD — TRAIL-ONLY MODE")
+    log.info("  NO fixed SL | NO TP | Trailing stop only")
+    log.info("  Trail activates after price moves in your favour")
+    log.info("  then follows peak with a gap until reversal closes")
     log.info("="*55)
 
     # Verify connection — retry on IP failure instead of exiting
@@ -535,10 +482,8 @@ def get_guard_status() -> dict:
             "entry":         g.entry,
             "mark":          mark,
             "pnl":           round(pnl, 4),
-            "sl":            g.sl,
-            "tp":            g.tp,
             "trail_act":     g.trail_act,
-            "trail_sl":      round(g.trail_sl, 8),
+            "trail_sl":      round(g.trail_sl, 8) if g.trail_sl is not None else None,
             "trail_active":  g.trail_active,
             "peak":          round(g.peak, 8),
         })

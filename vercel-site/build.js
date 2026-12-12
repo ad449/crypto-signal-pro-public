@@ -21,6 +21,7 @@ const staticPages = [
   'bitcoin-crash-november-2026.html',
   'sitemap.xml',
   'robots.txt',
+  'post_20261205.png',
   'post_20261122.png',
   'post_thumb_nov21.png',
   'follower_post.png',

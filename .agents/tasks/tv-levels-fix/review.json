@@ -1,0 +1,27 @@
+{
+  "verdict": "APPROVED",
+  "findings": [
+    {
+      "label": "RR never propagated",
+      "severity": "minor",
+      "confidence": "confirmed",
+      "issue": "csp_rr is built from sig.riskReward only, but /performance 'recent' rows are snake_case (risk_reward), so the chart always falls back to RR 2 and the TP label reads '1:2R'.",
+      "action": "Use sig.risk_reward ?? sig.riskReward, mirroring the row's own rr computation."
+    },
+    {
+      "label": "Symbol-switch navigation abandons the draw",
+      "severity": "minor",
+      "confidence": "likely",
+      "issue": "If the opened chart's page text doesn't contain the pair, switchSymbol sets window.location.href and the autostart draw is lost with no retry, since csp_* params were already stripped from the URL.",
+      "action": "Carry the levels through that navigation or make the pageText heuristic more reliable before allowing a full reload."
+    },
+    {
+      "label": "Draw proceeds on missing chart DOM",
+      "severity": "minor",
+      "confidence": "likely",
+      "issue": "waitFor resolves null on timeout and autostart continues anyway, so on a slow chart load the Pine Editor automation runs against an unmounted UI and fails into a clipboard fallback that has no user gesture (likely blocked in Firefox).",
+      "action": "Gate the draw on the chart container actually appearing within the timeout."
+    }
+  ],
+  "reviewDoc": "/media/adveeha/ad2/extention/.agents/tasks/tv-levels-fix/review.md"
+}

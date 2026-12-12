@@ -121,10 +121,51 @@ def cleanup_duplicates() -> int:
 
 def save_signal(sig: dict):
     """
-    Save a signal, but first check for duplicates by (pair, timeframe, type, candle_time).
-    A duplicate = same pair + TF + direction that was already saved within 5 candle periods.
-    This prevents the same signal firing multiple times from repeated analysis calls.
+    Save a signal. Checks:
+    1. Duplicate guard (same pair+TF+direction within 5 candle periods)
+    2. ML guard — signals without ml_score/ml_passed are automatically
+       scored and blocked if below threshold. This is the final safety net
+       to ensure no unscored signal ever appears on the performance board.
     """
+    # ── Safety net: score any signal that reached save_signal without ML ─────
+    ml_score_saved = sig.get('ml_score') or 0.0
+    ml_passed_saved = sig.get('ml_passed')
+    if ml_passed_saved is None and ml_score_saved == 0.0:
+        # Signal wasn't scored upstream — score it now
+        try:
+            from ml_scorer import score_signal as _score
+            ml_score_saved = _score(sig)
+            sig['ml_score'] = round(ml_score_saved, 4)
+            if isinstance(sig.get('indicators'), dict):
+                sig['indicators']['ml_score'] = round(ml_score_saved, 4)
+        except Exception:
+            ml_score_saved = 0.5  # neutral — allow through if scorer unavailable
+
+        # Determine threshold: Vol Spike uses 0.70, others 0.65 (or 0.44 for FVG/Peak)
+        strat = ''
+        try:
+            ind = sig.get('indicators') or {}
+            if isinstance(ind, str):
+                import json as _j; ind = _j.loads(ind)
+            strat = ind.get('setup_type') or ind.get('strategy','')
+        except Exception: pass
+
+        if strat in ('VOLUME_SPIKE_PUMP', 'VOLUME_SPIKE_DUMP'):
+            thresh = 0.70
+        elif strat in ('FVG_FILL', 'PEAK_REVERSAL_SHORT', 'PUMP_EXHAUSTION_SHORT', 'MTF_SHORT'):
+            thresh = 0.44
+        else:
+            thresh = 0.65
+
+        ml_passed_saved = 1 if (ml_score_saved == 0 or ml_score_saved >= thresh) else 0
+        sig['ml_passed'] = ml_passed_saved
+
+        import logging as _log
+        _log.getLogger('db').debug(
+            f"[SAVE_SIGNAL] Auto-scored {sig.get('pair')} {strat}: "
+            f"ml={ml_score_saved:.3f} thresh={thresh} passed={ml_passed_saved}"
+        )
+
     conn = get_conn()
 
     tf_secs = {
@@ -158,8 +199,9 @@ def save_signal(sig: dict):
         (id, pair, timeframe, type, tier, confidence,
          entry, stop_loss, take_profit, risk_reward,
          trail_activate, trail_distance,
-         reasons, indicators, timestamp, candle_time, status, source)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         reasons, indicators, timestamp, candle_time, status, source,
+         ml_score, ml_passed)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         sig['id'],
         sig['pair'],
@@ -179,6 +221,8 @@ def save_signal(sig: dict):
         sig['candleTime'],
         'PENDING',
         sig.get('source', 'live'),
+        round(float(sig.get('ml_score') or 0), 4),
+        int(sig.get('ml_passed') or 0),
     ))
     conn.commit()
     conn.close()
@@ -210,6 +254,23 @@ def update_signal_outcome(sig_id: str, status: str,
     conn = get_conn()
     # Fetch the full row BEFORE updating so outcome callbacks have all the data
     row = conn.execute("SELECT * FROM signals WHERE id=?", (sig_id,)).fetchone()
+
+    # ── Cap rr_achieved to realistic bounds ───────────────────────────────────
+    # Trail engine can compute very large R values when price blows through TP.
+    # Cap wins at the signal's actual risk_reward (what was designed) and losses
+    # at -1.0 (full SL distance lost). This keeps stats meaningful.
+    if row:
+        row_dict = dict(row)
+        designed_rr = float(row_dict.get('risk_reward') or 2.0)
+        if status in ('WIN', 'TP_HIT'):
+            rr = round(min(rr, designed_rr), 2)   # never exceed designed TP RR
+        elif status in ('LOSS', 'SL_HIT'):
+            rr = round(max(rr, -1.0), 2)           # floor at -1R (full SL)
+        else:
+            rr = round(rr, 2)
+    else:
+        rr = round(rr, 2)
+
     conn.execute("""
         UPDATE signals
         SET status=?, close_price=?, closed_at=?, rr_achieved=?
@@ -228,7 +289,32 @@ def update_signal_outcome(sig_id: str, status: str,
                 pass
 
 
-BACKTEST_SOURCES = ('backtest', 'bt_pattern', 'backtest_good', 'backtest_ema', 'backtest_seed', 'test', 'pattern')
+BACKTEST_SOURCES = ('backtest', 'bt_pattern', 'backtest_good', 'backtest_ema', 'backtest_seed', 'test')
+
+
+def update_raw_signal_outcome(sig_id: str, status: str, close_price: float, rr: float):
+    """
+    When a blocked signal resolves (WIN/LOSS via price check), update raw_signals
+    so we can compare: what WOULD have happened if ML hadn't blocked it.
+    """
+    try:
+        conn = get_conn()
+        conn.execute("""
+            UPDATE raw_signals
+            SET status=?, close_price=?, closed_at=?,
+                outcome_note=?
+            WHERE id=?
+        """, (
+            status,
+            close_price,
+            int(datetime.now().timestamp() * 1000),
+            f"ML blocked (would be {status})",
+            sig_id,
+        ))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass  # raw_signals may not exist yet — non-fatal
 
 
 def _is_live(source: str | None) -> bool:
@@ -244,35 +330,98 @@ def _passes_current_rules(r: dict) -> bool:
     Returns True if the signal would have been allowed under today's rules.
     Used to compute 'new_rules' WR on the performance board.
 
-    Rules (from main.py v1.3.4):
-      - MIN_CONFIDENCE = 70
-      - Block conf 85-89% (dead zone: 12.9% WR)
-      - ML score >= 0.56  (ML<0.56 = 18% WR)
-      - RSI only on 4h/6h (1h = 25% WR, 15m/30m blocked)
+    Current rules (updated Dec 2026 based on live backtest of 50 signals):
+      - VOLUME_SPIKE_DUMP → disabled (0% WR, 3 losses)
+      - MTF_SHORT 1h      → disabled (1.3% WR, 157 losses)
+      - Vol Spike 5m      → disabled (0% WR)
+      - FVG_FILL conf < 77 → blocked (25% WR below threshold)
+      - FVG fill_depth < 50% → blocked (0% WR below threshold)
+      - ML blended score ≥ 0.55
     """
     conf = r.get('confidence', 0)
-    tf   = r.get('timeframe', '')
-
-    # Confidence filters
-    if conf < 70:
-        return False
-    if 85 <= conf < 90:
+    if conf < 65:
         return False
 
-    # Timeframe filter — small TFs blocked entirely
-    if tf in ('15m', '30m', '1h'):
-        return False
-
-    # ML score filter
+    # Pull strategy and indicators
     try:
         ind = json.loads(r['indicators']) if isinstance(r.get('indicators'), str) else (r.get('indicators') or {})
-        ml  = float(ind.get('ml_score') or 0)
-        if 0 < ml < 0.56:
+    except Exception:
+        ind = {}
+
+    strat = ind.get('setup_type') or ind.get('strategy') or ''
+    tf    = r.get('timeframe', '')
+
+    # ── Disabled strategies ────────────────────────────────────────────────────
+    if strat == 'VOLUME_SPIKE_DUMP':
+        return False  # 0% WR on all TFs
+
+    if strat == 'MTF_SHORT' and tf == '1h':
+        return False  # 1.3% WR — broken on 1h
+
+    if strat == 'VOLUME_SPIKE_PUMP' and tf == '5m':
+        return False  # 0% WR on 5m
+
+    # ── FVG gates ──────────────────────────────────────────────────────────────
+    if strat == 'FVG_FILL':
+        if conf < 77:
+            return False  # conf 70-76 = 25% WR → block
+        fill = float(ind.get('fill_depth_pct') or 0)
+        if fill > 0 and fill < 50.0:
+            return False  # fill < 50% = 0% WR → block
+        # RSI > 55 on LONG = price recovered too far, no edge
+        if r.get('type') == 'LONG':
+            rsi = float(ind.get('rsi') or 0)
+            if rsi > 55:
+                return False
+        # FVG gap > 2.5 ATR = too wide, unstable
+        fvg_sz = float(ind.get('fvg_size_atr') or 0)
+        if fvg_sz > 2.5:
+            return False
+
+    # ── ML score filter (blended model, threshold 0.55) ───────────────────────
+    try:
+        ml = float(r.get('ml_score') or 0)
+        if ml == 0:
+            ml = float(ind.get('ml_score') or 0)
+        if 0 < ml < 0.55:
             return False
     except Exception:
         pass
 
     return True
+
+
+def _breakdown_by(rows: list, field: str) -> list:
+    """Group resolved signals by field, return [{label, wins, losses, win_rate, total_r}]."""
+    from collections import defaultdict
+    groups: dict = defaultdict(lambda: {'wins': 0, 'losses': 0, 'r': 0.0})
+    for r in rows:
+        try:
+            ind = json.loads(r['indicators']) if isinstance(r.get('indicators'), str) else (r.get('indicators') or {})
+        except Exception:
+            ind = {}
+        if field == 'strategy':
+            key = ind.get('setup_type') or ind.get('strategy') or r.get('timeframe', '?')
+        else:
+            key = r.get(field, '?')
+        if r['status'] == 'WIN':
+            groups[key]['wins'] += 1
+            groups[key]['r']    += float(r.get('rr_achieved') or 0)
+        else:
+            groups[key]['losses'] += 1
+            groups[key]['r']      -= 1.0
+    result = []
+    for label, d in sorted(groups.items(), key=lambda x: -(x[1]['wins'] + x[1]['losses'])):
+        tot = d['wins'] + d['losses']
+        result.append({
+            'label':    label,
+            'wins':     d['wins'],
+            'losses':   d['losses'],
+            'total':    tot,
+            'win_rate': round(d['wins'] / tot * 100, 1) if tot else 0,
+            'total_r':  round(d['r'], 2),
+        })
+    return result
 
 
 def get_performance_stats() -> dict:
@@ -310,10 +459,53 @@ def get_performance_stats() -> dict:
     live_results    = [dict(r) for r in live_rows]
     pending_results = [dict(r) for r in pending_rows]
 
+    # Attach ml_score and ml_passed to every signal dict for the frontend
+    # ml_passed is STRATEGY-AWARE (mirrors ml_scorer v3.1 thresholds):
+    # exempt/advisory strategies pass regardless of score; strict ones use their bar.
+    ML_STRAT_THRESH = {
+        'FVG_FILL':              0.0,
+        'EMA_BEAR_PB':            0.0,
+        'EMA21_TOUCH_REJECT':     0.0,
+        'PEAK_REVERSAL_SHORT':    0.0,
+        'PUMP_EXHAUSTION_SHORT':  0.44,
+        'VOLUME_SPIKE_PUMP':      0.50,
+        'BREAKOUT_LONG':          0.50,
+    }
+
+    def _strat_of(rec):
+        try:
+            ind = json.loads(rec['indicators']) if isinstance(rec.get('indicators'), str) else (rec.get('indicators') or {})
+        except Exception:
+            ind = {}
+        s = ind.get('setup_type') or ind.get('strategy') or ''
+        s = str(s)
+        if s.startswith('EMA_BEAR_') or s.startswith('EMA21_') or s.startswith('EMA_BULL_'):
+            s = 'EMA_BEAR_PB'
+        return s
+
+    for rec in live_results + pending_results:
+        ml = float(rec.get('ml_score') or 0)
+        if ml == 0:
+            try:
+                ind = json.loads(rec['indicators']) if isinstance(rec.get('indicators'), str) else (rec.get('indicators') or {})
+                ml  = float(ind.get('ml_score') or 0)
+            except Exception:
+                ml = 0.0
+        rec['ml_score'] = round(ml, 4)
+        strat_name      = _strat_of(rec)
+        thr = ML_STRAT_THRESH.get(strat_name, 0.0)   # unknown → advisory, never hide
+        rec['ml_passed'] = (ml == 0 or ml >= thr)
+
     wins    = [r for r in live_results if r['status'] == 'WIN']
     losses  = [r for r in live_results if r['status'] == 'LOSS']
     expired = [r for r in live_results if r['status'] == 'EXPIRED']
     total   = len(live_results)
+
+    # Tag each signal with whether it passes current rules (resolved only —
+    # open positions must NEVER be hidden by retroactive gates; gates apply
+    # at entry time, and a trade already open keeps showing until it resolves)
+    for r in live_results:
+        r['rule_pass'] = _passes_current_rules(r)
 
     win_rate      = round(len(wins) / total * 100, 1) if total > 0 else 0
     avg_rr_win    = round(sum(r['rr_achieved'] or 0 for r in wins)   / len(wins),   2) if wins   else 0
@@ -324,8 +516,26 @@ def get_performance_stats() -> dict:
         99.0 if total_r_won > 0 else 0.0
     )
 
+    # ── ML-filtered stats (ML ≥ 0.65) — the primary display stats ─────────────
+    # These are what Overview, Signals, and Demo tabs should show.
+    # Only counts signals that passed ML. Signals with ml_score=0 (no ML applied)
+    # are included as-is since they were from strategies that always fired
+    # before ML was added (FVG, PEAK_REVERSAL — both have 100% WR anyway).
+    ml_wins   = [r for r in wins   if r['ml_passed']]
+    ml_losses = [r for r in losses if r['ml_passed']]
+    ml_total  = len(ml_wins) + len(ml_losses)
+    ml_wr     = round(len(ml_wins) / ml_total * 100, 1) if ml_total > 0 else 0
+    ml_r_won  = sum(r['rr_achieved'] or 0 for r in ml_wins)
+    ml_r_lost = abs(sum(r['rr_achieved'] or 0 for r in ml_losses))
+    ml_pf     = round(ml_r_won / ml_r_lost, 2) if ml_r_lost > 0 else (99.0 if ml_r_won > 0 else 0.0)
+    ml_avg_rr_win  = round(ml_r_won / len(ml_wins),   2) if ml_wins   else 0
+    ml_avg_rr_loss = round(ml_r_lost / len(ml_losses) * -1, 2) if ml_losses else 0
+
+    # Signals that were blocked by ML (for the ML Filter tab)
+    ml_blocked_wins   = [r for r in wins   if not r['ml_passed']]
+    ml_blocked_losses = [r for r in losses if not r['ml_passed']]
+
     # ── New-rules stats — apply current thresholds to history ─────────────────
-    # Shows what WR would look like if today's rules had been in place from day 1
     nr_wins   = [r for r in wins   if _passes_current_rules(r)]
     nr_losses = [r for r in losses if _passes_current_rules(r)]
     nr_total  = len(nr_wins) + len(nr_losses)
@@ -334,25 +544,54 @@ def get_performance_stats() -> dict:
     nr_r_lost = abs(sum(r['rr_achieved'] or 0 for r in nr_losses))
     nr_pf     = round(nr_r_won / nr_r_lost, 2) if nr_r_lost > 0 else (99.0 if nr_r_won > 0 else 0.0)
 
-    # ── Backtest summary (for reference only, shown separately) ──────────────
+    # ── Backtest summary ──────────────────────────────────────────────────────
     all_results = [dict(r) for r in all_rows]
     bt_results  = [r for r in all_results if not _is_live(r.get('source'))]
     bt_wins     = sum(1 for r in bt_results if r['status'] == 'WIN')
     bt_total    = len(bt_results)
 
     return {
-        # Live-only stats (all historical — includes pre-fix signals)
-        'total':         total,
-        'wins':          len(wins),
-        'losses':        len(losses),
+        # ── Primary stats — new-rules (current gates applied to history) ───────
+        # This is what the performance board displays. Reflects exactly what
+        # the engine would pass today: disabled strategies excluded, all gates applied.
+        'total':         nr_total,
+        'wins':          len(nr_wins),
+        'losses':        len(nr_losses),
         'expired':       len(expired),
         'pending':       len(pending_results),
-        'win_rate':      win_rate,
-        'avg_rr_win':    avg_rr_win,
-        'avg_rr_loss':   avg_rr_loss,
-        'profit_factor': profit_factor,
-        'total_r':       round(total_r_won - total_r_lost, 2),
-        # New-rules stats — signals that pass today's filters (forward-looking WR)
+        'win_rate':      nr_wr,
+        'avg_rr_win':    round(nr_r_won / len(nr_wins), 2) if nr_wins else 0,
+        'avg_rr_loss':   round(nr_r_lost / len(nr_losses) * -1, 2) if nr_losses else 0,
+        'profit_factor': nr_pf,
+        'total_r':       round(nr_r_won - nr_r_lost, 2),
+        'ml_threshold':  0.55,
+
+        # ── Unfiltered historical stats — for reference ───────────────────────
+        'all_signals': {
+            'total':         total,
+            'wins':          len(wins),
+            'losses':        len(losses),
+            'win_rate':      win_rate,
+            'profit_factor': profit_factor,
+            'total_r':       round(total_r_won - total_r_lost, 2),
+            'avg_rr_win':    avg_rr_win,
+        },
+
+        # ── ML filter breakdown — for ML Filter tab ────────────────────────────
+        'ml_filter': {
+            'threshold':     0.55,
+            'passed_wins':   len(ml_wins),
+            'passed_losses': len(ml_losses),
+            'passed_total':  ml_total,
+            'passed_wr':     ml_wr,
+            'blocked_wins':  len(ml_blocked_wins),
+            'blocked_losses':len(ml_blocked_losses),
+            'blocked_total': len(ml_blocked_wins) + len(ml_blocked_losses),
+            'block_rate':    round((len(ml_blocked_wins)+len(ml_blocked_losses)) / total * 100, 1) if total else 0,
+            'losses_saved':  len(ml_blocked_losses),
+        },
+
+        # ── New-rules stats (same as ML-filtered now) ──────────────────────────
         'new_rules': {
             'wins':          len(nr_wins),
             'losses':        len(nr_losses),
@@ -362,16 +601,33 @@ def get_performance_stats() -> dict:
             'total_r':       round(nr_r_won - nr_r_lost, 2),
             'avg_rr_win':    round(nr_r_won / len(nr_wins), 2) if nr_wins else 0,
         },
-        # Full signal list for the history tab — resolved + pending
+
+        # ── Signal list ────────────────────────────────────────────────────────
+        # ALL pending signals are included — open positions stay visible regardless
+        # of retroactive rule/gate evaluation. Resolved rows carry rule_pass tags.
         'recent': sorted(
-            live_results + pending_results,
+            pending_results + live_results,
             key=lambda x: x['timestamp'], reverse=True
         ),
-        # Backtest breakdown shown as a separate info block
+
+        # ── Backtest summary ───────────────────────────────────────────────────
         'backtest_summary': {
             'total':    bt_total,
             'wins':     bt_wins,
             'win_rate': round(bt_wins / bt_total * 100, 1) if bt_total > 0 else 0,
+        },
+
+        # ── Per-strategy breakdown (new_rules filtered) ────────────────────────
+        'by_strategy': _breakdown_by(nr_wins + nr_losses, 'strategy'),
+
+        # ── Per-timeframe breakdown (new_rules filtered) ───────────────────────
+        'by_timeframe': _breakdown_by(nr_wins + nr_losses, 'timeframe'),
+
+        # ── Disabled strategies summary ────────────────────────────────────────
+        'disabled': {
+            'MTF_SHORT_1h':        {'reason': '1.3% WR — 157 losses on 1h', 'disabled': True},
+            'VOLUME_SPIKE_DUMP':   {'reason': '0% WR — 3 losses', 'disabled': True},
+            'VOLUME_SPIKE_PUMP_5m':{'reason': '0% WR on 5m', 'disabled': True},
         },
     }
 

@@ -94,6 +94,48 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSave, onCancel }) => {
               <div className="settings__hint">
                 🤖 The engine automatically scans 300+ pairs × 4 timeframes (30m · 4h · 6h) using EMA Bear/Bull Pullback, RSI Confluence, Candle Reversal and Pattern strategies. ML filters every signal before it appears.
               </div>
+
+              {/* Plan & Chart links */}
+              <div style={{ marginTop: 20, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  onClick={() => window.open(`${ENGINE_URL}/plan`, '_blank', 'noopener,noreferrer')}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: 8,
+                    border: '1px solid #238636',
+                    background: 'rgba(35,134,54,0.15)',
+                    color: '#7ee787',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                  title="Open full trading plan with rules, risk limits and projections"
+                >
+                  📊 View Trading Plan
+                </button>
+                <button
+                  onClick={() => window.open(`${ENGINE_URL}/chart`, '_blank', 'noopener,noreferrer')}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: 8,
+                    border: '1px solid #1f6feb',
+                    background: 'rgba(31,111,235,0.15)',
+                    color: '#58a6ff',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                  title="Open our TradingView-like chart for open signals"
+                >
+                  🚀 Signal Chart
+                </button>
+              </div>
             </>
           ) : (
             <div className="settings__hint" style={{ color: 'var(--short)' }}>

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import browser from 'webextension-polyfill';
+import { useConfig } from '../../shared/useConfig';
 
 // ─── API ──────────────────────────────────────────────────────────────────────
 const API = "http://localhost:8732";
@@ -377,7 +378,7 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
                   <div className="ml-score-bar">
                     <div className="ml-score-fill" style={{
                       width: `${sig.ml_score * 100}%`,
-                      background: sig.ml_score >= 0.6 ? "#34d399" : sig.ml_score >= 0.44 ? "#fbbf24" : "#f87171"
+                      background: mlColor(sig.ml_score)
                     }} />
                   </div>
                   <span style={{ fontSize: 10, color: "#475569", flexShrink: 0 }}>{sig.ml_score?.toFixed(3)}</span>
@@ -450,6 +451,31 @@ function SigRow({ sig, showML, livePrice }: { sig: any; showML?: boolean; livePr
                 title={`Open ${sig.pair} ${sig.timeframe} on TradingView — Entry: ${fmt(sig.entry)}  SL: ${fmt(sig.stop_loss ?? sig.stopLoss)}  TP: ${fmt(sig.take_profit ?? sig.takeProfit)}`}
               >
                 📈 TradingView
+              </button>
+              {/* Our own chart button */}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  window.open('http://localhost:8732/chart', '_blank');
+                }}
+                style={{
+                  marginTop: 5,
+                  padding: '3px 8px',
+                  fontSize: 10,
+                  fontWeight: 700,
+                  borderRadius: 6,
+                  border: '1px solid rgba(52,211,153,0.4)',
+                  background: 'rgba(52,211,153,0.12)',
+                  color: '#34d399',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  whiteSpace: 'nowrap',
+                }}
+                title="Open our Signal Chart with entry/SL/TP lines"
+              >
+                📊 Signal Chart
               </button>
               {/* Entry/SL/TP quick reference under the button */}
               <div style={{ marginTop: 3, fontSize: 9, color: "#475569", lineHeight: 1.5 }}>
@@ -619,6 +645,7 @@ export default function PerformancePage() {
   const [perf, setPerf]   = useState<any>(null);
   const [acc,  setAcc]    = useState<any>(null);
   const [raw,  setRaw]    = useState<any[]>([]);
+  const [aiStatus, setAiStatus] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState("");
   const [updated, setUpdated] = useState(0);
@@ -629,14 +656,16 @@ export default function PerformancePage() {
     setLoading(true);
     setError("");
     try {
-      const [perfData, accData, rawData] = await Promise.allSettled([
+      const [perfData, accData, rawData, aiData] = await Promise.allSettled([
         apiFetch("/performance"),
         apiFetch("/live-account"),
         apiFetch("/raw-signals?limit=100"),
+        apiFetch("/ai-status"),
       ]);
       if (perfData.status === "fulfilled") setPerf(perfData.value);
       if (accData.status  === "fulfilled") setAcc(accData.value);
       if (rawData.status  === "fulfilled") setRaw(rawData.value.signals || []);
+      if (aiData.status   === "fulfilled") setAiStatus(aiData.value);
       setUpdated(Date.now());
     } catch (e: any) {
       setError("Engine offline — start crypto-signal-engine on port 8732");
@@ -675,24 +704,23 @@ export default function PerformancePage() {
   }, [fetchLivePrices]);
 
   // ── Derived stats ────────────────────────────────────────────────────────────
-  const mlSignals = perf?.recent || [];
-  const wins      = mlSignals.filter((s: any) => s.status === "WIN" || s.status === "TP_HIT").length;
-  const losses    = mlSignals.filter((s: any) => s.status === "LOSS" || s.status === "SL_HIT").length;
-  const pending   = mlSignals.filter((s: any) => !s.status || s.status === "PENDING").length;
-  const totalR    = mlSignals.reduce((sum: number, s: any) => sum + (s.rr_achieved || 0), 0);
-  const wr        = (wins + losses) > 0 ? wins / (wins + losses) * 100 : 0;
-  const wrColor   = wr >= 60 ? "#34d399" : wr >= 45 ? "#fbbf24" : "#f87171";
+  // Pull thresholds + strategy metadata from server — no hardcoding
+  const { config, mlThreshold, mlColor, noMlStrategies } = useConfig();
 
-  // ML filter — split the LIVE signals into ML-blocked vs ML-passed
-  // raw_signals only captures pre-ML data for ML-gated strategies.
-  // No-ML strategies (Vol Spike, Breakout) never appear in raw_signals.
-  // So for the ML tab: use raw for blocked/passed stats, and mlSignals for the full signal list.
+  const mlSignals     = perf?.recent || [];
+  const wins          = perf?.wins     ?? 0;
+  const losses        = perf?.losses   ?? 0;
+  const pending       = perf?.pending  ?? mlSignals.filter((s: any) => !s.status || s.status === "PENDING").length;
+  const totalR        = perf?.total_r  ?? 0;
+  const wr            = perf?.win_rate ?? 0;
+  const wrColor       = wr >= 70 ? "#34d399" : wr >= 55 ? "#fbbf24" : "#f87171";
+  const mlFilter      = perf?.ml_filter || {};
+  const allSignals    = perf?.all_signals || {};
+  const mlPassedSigs  = mlSignals.filter((s: any) => s.ml_passed !== false);
+  const mlBlockedSigs = mlSignals.filter((s: any) => s.ml_passed === false);
   const blocked   = raw.filter((s: any) => s.ml_blocked === 1 || s.ml_blocked === true);
   const passed    = raw.filter((s: any) => !s.ml_blocked);
-  const blockRate = raw.length > 0 ? Math.round(blocked.length / raw.length * 100) : 0;
-
-  // Split live signals by filter type for ML comparison tab
-  const noMlStrategies = new Set(["VOLUME_SPIKE_PUMP", "BREAKOUT_LONG", "PEAK_REVERSAL_SHORT"]);
+  const blockRate = mlFilter.block_rate ?? (raw.length > 0 ? Math.round(blocked.length / raw.length * 100) : 0);
   const mlGatedSignals = mlSignals.filter((s: any) => {
     const ind = s.indicators ? (typeof s.indicators === "string" ? JSON.parse(s.indicators) : s.indicators) : {};
     return !noMlStrategies.has(ind.strategy || "");
@@ -744,8 +772,8 @@ export default function PerformancePage() {
               {/* ── Donut chart + signal counters ── */}
               <div className="summary-card" style={{ marginBottom: 10 }}>
                 <div className="summary-card-title">
-                  <span>Signal Overview</span>
-                  <span style={{ color: "#63b3ed", fontSize: 11 }}>{mlSignals.length} total</span>
+                  <span>Signal Overview <span style={{ fontSize: 9, color: "#64748b", fontWeight: 400 }}>ML≥{mlThreshold}</span></span>
+                  <span style={{ color: "#63b3ed", fontSize: 11 }}>{wins + losses + pending} total</span>
                 </div>
 
                 <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
@@ -816,10 +844,10 @@ export default function PerformancePage() {
                   {/* Counter columns */}
                   <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                     {[
-                      { label: "Wins",    val: wins,    color: "#34d399", icon: "✅" },
-                      { label: "Losses",  val: losses,  color: "#f87171", icon: "❌" },
-                      { label: "Pending", val: pending, color: "#63b3ed", icon: "⏳" },
-                      { label: "Total",   val: mlSignals.length, color: "#e2e8f0", icon: "📊" },
+                      { label: "Wins",    val: wins,              color: "#34d399", icon: "✅" },
+                      { label: "Losses",  val: losses,            color: "#f87171", icon: "❌" },
+                      { label: "Pending", val: pending,           color: "#63b3ed", icon: "⏳" },
+                      { label: "Total",   val: wins + losses + pending, color: "#e2e8f0", icon: "📊" },
                     ].map(({ label, val, color, icon }) => (
                       <div key={label} style={{
                         background: "rgba(255,255,255,.03)", borderRadius: 8,
@@ -855,19 +883,64 @@ export default function PerformancePage() {
               <div className="stats-grid">
                 <StatCard val={`${wr.toFixed(0)}%`}       label="Win Rate"   color={wrColor} />
                 <StatCard val={`${totalR >= 0 ? "+" : ""}${totalR.toFixed(1)}R`} label="Net R" color={totalR >= 0 ? "#34d399" : "#f87171"} />
-                <StatCard val={`+${(wins > 0 ? (mlSignals.filter((s:any)=>s.status==="WIN"||s.status==="TP_HIT").reduce((a:number,s:any)=>a+(s.rr_achieved||0),0)/wins) : 0).toFixed(2)}R`} label="Avg Win"  color="#34d399" />
-                <StatCard val={`${mlSignals.length}`}      label="Signals"    color="#63b3ed" />
+                <StatCard val={`+${(perf?.avg_rr_win ?? 0).toFixed(2)}R`} label="Avg Win"  color="#34d399" />
+                <StatCard val={`${wins + losses + pending}`} label="Signals" color="#63b3ed" />
               </div>
 
+              {/* ── AI Watchdog panel ─────────────────────────────────────── */}
+              {aiStatus?.regime && (() => {
+                const regime   = aiStatus.regime as string;
+                const regColor = regime === 'HEALTHY' ? '#3fb950' : regime === 'DANGER' ? '#f85149' : '#fbbf24';
+                const regIcon  = regime === 'HEALTHY' ? '🟢' : regime === 'DANGER' ? '🔴' : '🟡';
+                const allAlerts = [...(aiStatus.hard_alerts || []), ...(aiStatus.alerts || [])];
+                return (
+                  <div className="summary-card" style={{ borderColor: `${regColor}44` }}>
+                    <div className="summary-card-title">
+                      <span>🤖 AI Watchdog</span>
+                      <span style={{ color: regColor, fontWeight: 800, fontSize: 12 }}>{regIcon} {regime}</span>
+                      <span style={{ color: '#484f58', fontSize: 10, marginLeft: 'auto' }}>{aiStatus.ts}</span>
+                    </div>
+                    {aiStatus.summary && (
+                      <div style={{ fontSize: 12, color: '#c9d1d9', marginBottom: 8, lineHeight: 1.5 }}>
+                        {aiStatus.summary}
+                      </div>
+                    )}
+                    {allAlerts.length > 0 && (
+                      <div style={{ marginBottom: 8 }}>
+                        {allAlerts.slice(0,4).map((a: string, i: number) => (
+                          <div key={i} style={{ fontSize: 11, color: '#f87171', padding: '2px 0', display: 'flex', gap: 6 }}>
+                            <span>⚠</span><span>{a}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {(aiStatus.recommendations || []).length > 0 && (
+                      <div>
+                        {(aiStatus.recommendations as string[]).slice(0,3).map((r, i) => (
+                          <div key={i} style={{ fontSize: 11, color: '#58a6ff', padding: '2px 0', display: 'flex', gap: 6 }}>
+                            <span style={{ color: '#484f58' }}>{i + 1}.</span><span>{r}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {aiStatus.notable && (
+                      <div style={{ fontSize: 11, color: '#8b949e', marginTop: 6, fontStyle: 'italic' }}>
+                        📌 {aiStatus.notable}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* ML summary */}
-              {raw.length > 0 && (
+              {(mlFilter.blocked_total > 0 || allSignals.total > 0) && (
                 <div className="summary-card">
-                  <div className="summary-card-title"><span>ML Filter Summary</span></div>
+                  <div className="summary-card-title"><span>ML Filter (≥{mlThreshold})</span></div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
                     {[
-                      { label: "Pre-ML Signals", val: raw.length,   color: "#63b3ed" },
-                      { label: "ML Blocked",      val: blocked.length, color: "#f87171" },
-                      { label: "Block Rate",       val: `${blockRate}%`, color: "#fbbf24" },
+                      { label: "All Signals",   val: allSignals.total ?? 0,         color: "#63b3ed" },
+                      { label: "ML Blocked",     val: mlFilter.blocked_total ?? 0,   color: "#f87171" },
+                      { label: "Losses Saved",   val: mlFilter.losses_saved ?? 0,    color: "#34d399" },
                     ].map(({ label, val, color }) => (
                       <div key={label} style={{ textAlign: "center", padding: "10px 6px", background: "rgba(255,255,255,.03)", borderRadius: 8 }}>
                         <div style={{ fontSize: 20, fontWeight: 900, color }}>{val}</div>
@@ -901,6 +974,65 @@ export default function PerformancePage() {
                   </div>
                 </div>
               )}
+
+              {/* ── Strategy breakdown ──────────────────────────────────────── */}
+              {perf?.by_strategy?.length > 0 && (
+                <div className="summary-card">
+                  <div className="summary-card-title"><span>📊 By Strategy (current rules)</span>
+                    <span style={{ color: "#64748b", fontSize: 11 }}>new-rules WR</span>
+                  </div>
+                  {(perf.by_strategy as any[]).map((s: any) => {
+                    const wr = s.win_rate ?? 0;
+                    const c  = wr >= 85 ? "#34d399" : wr >= 70 ? "#fbbf24" : "#f87171";
+                    return (
+                      <div key={s.label} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <div style={{ width: 130, fontSize: 11, color: "#94a3b8", fontWeight: 600, flexShrink: 0 }}>
+                          {s.label}
+                        </div>
+                        <div style={{ flex: 1, background: "rgba(255,255,255,.04)", borderRadius: 4, height: 6, overflow: "hidden" }}>
+                          <div style={{ width: `${wr}%`, background: c, height: "100%", borderRadius: 4, transition: "width .4s" }} />
+                        </div>
+                        <div style={{ fontSize: 12, fontWeight: 800, color: c, width: 48, textAlign: "right" }}>{wr.toFixed(0)}%</div>
+                        <div style={{ fontSize: 10, color: "#64748b", width: 50, textAlign: "right" }}>{s.wins}W/{s.losses}L</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* ── Timeframe breakdown ─────────────────────────────────────── */}
+              {perf?.by_timeframe?.length > 0 && (
+                <div className="summary-card">
+                  <div className="summary-card-title"><span>⏱ By Timeframe (current rules)</span></div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 8 }}>
+                    {(perf.by_timeframe as any[]).map((s: any) => {
+                      const wr = s.win_rate ?? 0;
+                      const c  = wr >= 85 ? "#34d399" : wr >= 70 ? "#fbbf24" : "#f87171";
+                      return (
+                        <div key={s.label} style={{ background: "rgba(255,255,255,.03)", borderRadius: 8, padding: "10px 8px", textAlign: "center", border: `1px solid ${c}22` }}>
+                          <div style={{ fontSize: 15, fontWeight: 900, color: "#e2e8f0" }}>{s.label}</div>
+                          <div style={{ fontSize: 20, fontWeight: 900, color: c, margin: "4px 0" }}>{wr.toFixed(0)}%</div>
+                          <div style={{ fontSize: 10, color: "#64748b" }}>{s.wins}W / {s.losses}L</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* ── Disabled strategies notice ───────────────────────────────── */}
+              {perf?.disabled && (
+                <div className="summary-card" style={{ borderColor: "rgba(248,113,113,.2)" }}>
+                  <div className="summary-card-title"><span style={{ color: "#f87171" }}>❌ Disabled Strategies</span></div>
+                  {Object.entries(perf.disabled as Record<string, any>).map(([name, info]) => (
+                    <div key={name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
+                      padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,.04)", fontSize: 11 }}>
+                      <span style={{ color: "#f87171", fontWeight: 700 }}>{name.replace(/_/g, " ")}</span>
+                      <span style={{ color: "#64748b" }}>{info.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </>
           )}
 
@@ -927,14 +1059,14 @@ export default function PerformancePage() {
                 <WRBar value={wr} color={wrColor} />
               </div>
 
-              <div className="section-title">Signal History ({mlSignals.length})</div>
+              <div className="section-title">Signal History — ML≥{mlThreshold} ({mlPassedSigs.length})</div>
               <div className="summary-card">
-                {mlSignals.length === 0 ? (
+                {mlPassedSigs.length === 0 ? (
                   <div className="empty">
                     <div className="empty-icon">📭</div>
                     <div className="empty-txt">No ML-approved signals yet</div>
                   </div>
-                ) : mlSignals.map((s: any) => <SigRow key={s.id} sig={s} livePrice={livePrices[s.pair]} />)}
+                ) : mlPassedSigs.map((s: any) => <SigRow key={s.id} sig={s} livePrice={livePrices[s.pair]} />)}
               </div>
             </>
           )}
@@ -994,46 +1126,53 @@ export default function PerformancePage() {
                 })}
               </div>
 
-              {/* ML block stats for ML-gated strategies */}
-              {raw.length > 0 && (
-                <div className="summary-card" style={{ marginBottom: 10 }}>
-                  <div className="summary-card-title"><span>🚫 ML Block Stats (ML-gated strategies only)</span></div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
-                    {[
-                      { label: "Pre-ML Captured", val: raw.length,          color: "#63b3ed" },
-                      { label: "ML Blocked",        val: blocked.length,     color: "#f87171" },
-                      { label: "Block Rate",         val: `${blockRate}%`,   color: "#fbbf24" },
-                    ].map(({ label, val, color }) => (
-                      <div key={label} style={{ textAlign: "center", padding: "8px 6px", background: "rgba(255,255,255,.03)", borderRadius: 8 }}>
-                        <div style={{ fontSize: 20, fontWeight: 900, color }}>{val}</div>
-                        <div style={{ fontSize: 10, color: "#64748b", marginTop: 3 }}>{label}</div>
-                      </div>
-                    ))}
+              {/* ML block stats — from API ml_filter object */}
+              <div className="summary-card" style={{ marginBottom: 10 }}>
+                <div className="summary-card-title"><span>🚫 ML Block Stats (threshold ≥{mlThreshold})</span></div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
+                  {[
+                    { label: "All Signals",    val: allSignals.total ?? 0,           color: "#63b3ed" },
+                    { label: "ML Passed",       val: mlFilter.passed_total ?? 0,      color: "#34d399" },
+                    { label: "ML Blocked",      val: mlFilter.blocked_total ?? 0,     color: "#f87171" },
+                    { label: "Losses Saved",    val: mlFilter.losses_saved ?? 0,      color: "#fbbf24" },
+                  ].map(({ label, val, color }) => (
+                    <div key={label} style={{ textAlign: "center", padding: "8px 6px", background: "rgba(255,255,255,.03)", borderRadius: 8 }}>
+                      <div style={{ fontSize: 18, fontWeight: 900, color }}>{val}</div>
+                      <div style={{ fontSize: 10, color: "#64748b", marginTop: 3 }}>{label}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <div style={{ padding: "8px", background: "rgba(52,211,153,.06)", borderRadius: 8, border: "1px solid rgba(52,211,153,.2)" }}>
+                    <div style={{ fontSize: 10, color: "#64748b", marginBottom: 4 }}>✅ ML PASSED</div>
+                    <div style={{ fontSize: 16, fontWeight: 900, color: "#34d399" }}>{mlFilter.passed_wins}W / {mlFilter.passed_losses}L</div>
+                    <div style={{ fontSize: 12, color: "#64748b" }}>{mlFilter.passed_wr}% WR</div>
                   </div>
-                  <div style={{ fontSize: 10, color: "#475569", padding: "6px 8px", background: "rgba(255,255,255,.02)", borderRadius: 6 }}>
-                    ℹ️ No-ML strategies (Vol Spike, Breakout) never go through ML — they fire directly based on their own quality gates (confidence ≥75%). Their {noMlSignals.length} signals are shown above in the No-ML column.
+                  <div style={{ padding: "8px", background: "rgba(248,113,113,.06)", borderRadius: 8, border: "1px solid rgba(248,113,113,.2)" }}>
+                    <div style={{ fontSize: 10, color: "#64748b", marginBottom: 4 }}>❌ ML BLOCKED</div>
+                    <div style={{ fontSize: 16, fontWeight: 900, color: "#f87171" }}>{mlFilter.blocked_wins}W / {mlFilter.blocked_losses}L</div>
+                    <div style={{ fontSize: 12, color: "#64748b" }}>Block rate: {mlFilter.block_rate}%</div>
                   </div>
                 </div>
-              )}
-
-              {/* Full signal list — all 31 */}
-              <div className="section-title">All Live Signals ({mlSignals.length}) — ML-gated + No-ML</div>
-              <div className="summary-card">
-                {mlSignals.length === 0 ? (
-                  <div className="empty">
-                    <div className="empty-icon">🔬</div>
-                    <div className="empty-txt">No live signals yet</div>
-                  </div>
-                ) : mlSignals.map((s: any) => {
-                  const ind  = s.indicators ? (typeof s.indicators === "string" ? JSON.parse(s.indicators) : s.indicators) : {};
-                  const isNoMl = noMlStrategies.has(ind.strategy || "");
-                  // Inject ml_blocked=false for no-ML signals so the badge shows correctly
-                  const enriched = isNoMl
-                    ? { ...s, ml_blocked: false, ml_score: null, _noml: true }
-                    : s;
-                  return <SigRow key={s.id} sig={enriched} showML livePrice={livePrices[s.pair]} />;
-                })}
               </div>
+
+              {/* Passed signals list */}
+              <div className="section-title">ML Passed — {mlPassedSigs.length} signals</div>
+              <div className="summary-card">
+                {mlPassedSigs.length === 0 ? (
+                  <div className="empty"><div className="empty-icon">🔬</div><div className="empty-txt">No passed signals</div></div>
+                ) : mlPassedSigs.map((s: any) => <SigRow key={s.id} sig={s} showML livePrice={livePrices[s.pair]} />)}
+              </div>
+
+              {/* Blocked signals list */}
+              {mlBlockedSigs.length > 0 && (
+                <>
+                  <div className="section-title" style={{ color: "#f87171" }}>ML Blocked — {mlBlockedSigs.length} signals (would have been losses)</div>
+                  <div className="summary-card">
+                    {mlBlockedSigs.map((s: any) => <SigRow key={s.id} sig={s} showML livePrice={livePrices[s.pair]} />)}
+                  </div>
+                </>
+              )}
             </>
           )}
 

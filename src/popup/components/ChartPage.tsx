@@ -146,14 +146,17 @@ const ChartPage: React.FC = () => {
       (async () => {
         try {
           const url = `http://localhost:8732/candles?pair=${encodeURIComponent(candleP.pair)}&tf=${encodeURIComponent(candleP.tf)}&limit=150`;
+          console.log('[ChartPage] Fetching candles from:', url);
           const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+          console.log('[ChartPage] Response status:', resp.status);
           if (!resp.ok) throw new Error(`Engine returned ${resp.status}`);
           const data = await resp.json() as { candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> };
+          console.log('[ChartPage] Candles received:', data.candles?.length, 'first:', data.candles?.[0]);
           if (!data.candles?.length) throw new Error('No candle data available for this pair/timeframe. The engine may still be warming up.');
           setCandles(data.candles as unknown as OHLCV[]);
-          renderCandleParamChart(candleP, data.candles);
           setLoading(false);
         } catch (e) {
+          console.error('[ChartPage] Fetch error:', e);
           setError(e instanceof Error ? e.message : 'Failed to load candle data');
           setLoading(false);
         }
@@ -499,6 +502,11 @@ const ChartPage: React.FC = () => {
     macdChart.current?.remove();
     macdChart.current = null;
 
+    // Ensure the container has real pixel dimensions.
+    // If clientHeight is 0 (layout not complete), fall back to window height.
+    const containerW = mainRef.current.clientWidth  || window.innerWidth;
+    const containerH = mainRef.current.clientHeight || (window.innerHeight - 100);
+
     const baseOpts: DeepPartial<ChartOptions> = {
       layout:  { background: { type: ColorType.Solid, color: C.bg }, textColor: C.text },
       grid:    { vertLines: { color: C.border }, horzLines: { color: C.border } },
@@ -509,8 +517,8 @@ const ChartPage: React.FC = () => {
 
     const main = createChart(mainRef.current, {
       ...baseOpts,
-      width:  mainRef.current.clientWidth,
-      height: mainRef.current.clientHeight,
+      width:  containerW,
+      height: containerH,
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: { color: C.border2, labelBackgroundColor: C.surface2 },
@@ -586,6 +594,26 @@ const ChartPage: React.FC = () => {
     });
     if (mainRef.current) obs.observe(mainRef.current);
   }, []);
+
+  // ── Render params-mode chart once candles + DOM are ready ───────────────────
+  useEffect(() => {
+    if (!candleParams || !candles.length) return;
+    console.log('[ChartPage] Render effect triggered, candles:', candles.length, 'mainRef.clientHeight:', mainRef.current?.clientHeight);
+    const tryRender = () => {
+      console.log('[ChartPage] tryRender, clientHeight:', mainRef.current?.clientHeight);
+      if (mainRef.current && mainRef.current.clientHeight > 0) {
+        renderCandleParamChart(candleParams as any, candles as any);
+      } else {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            console.log('[ChartPage] rAF retry, clientHeight:', mainRef.current?.clientHeight);
+            renderCandleParamChart(candleParams as any, candles as any);
+          });
+        });
+      }
+    };
+    requestAnimationFrame(tryRender);
+  }, [candles, candleParams, renderCandleParamChart]);
 
   const isLong = signal?.type === 'LONG';
   const slPct  = signal
@@ -714,14 +742,17 @@ const ChartPage: React.FC = () => {
         {/* Chart column */}
         <div style={{
           flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0,
+          position: 'relative',
           transition: 'flex .3s ease',
         }}>
 
-          {/* Loading / error */}
+          {/* Loading overlay — absolute so chart divs keep their height */}
           {loading && (
             <div style={{
-              flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
+              position: 'absolute', inset: 0, zIndex: 10,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
               flexDirection: 'column', gap: 14, color: C.text2,
+              background: C.bg,
             }}>
               <div style={{
                 width: 36, height: 36, borderRadius: '50%',
@@ -743,8 +774,8 @@ const ChartPage: React.FC = () => {
             </div>
           )}
 
-          {/* Main chart — 65% */}
-          <div ref={mainRef} style={{ flex: '65 1 0', minHeight: 0 }} />
+          {/* Main chart — takes remaining space, explicit minHeight so flex doesn't collapse */}
+          <div ref={mainRef} style={{ flex: '65 1 0', minHeight: 200, position: 'relative' }} />
 
           {/* Divider */}
           <div style={{ height: 1, background: C.border, flexShrink: 0 }} />

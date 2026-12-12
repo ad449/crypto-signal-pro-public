@@ -423,6 +423,16 @@ async def demo_position_checker():
                     if side == "LONG"  and price >= pos["trailAct"]: pos["trail_active"] = True
                     if side == "SHORT" and price <= pos["trailAct"]: pos["trail_active"] = True
 
+                # Minimum hold time per timeframe — don't check SL/TP until at
+                # least one full candle period has elapsed since position opened.
+                # This prevents instant closes caused by gap-open on the first
+                # candle after the signal fires (same issue as check_outcomes).
+                _tf_secs = {'15m':900,'30m':1800,'1h':3600,'4h':14400,'6h':21600}
+                _min_hold = _tf_secs.get(pos.get("timeframe","4h"), 3600)
+                _age_secs = (time.time() * 1000 - pos.get("opened_at", 0)) / 1000
+                if _age_secs < _min_hold:
+                    continue   # too young — wait at least one candle period
+
                 # Check SL / TP
                 hit_sl = (side == "LONG" and price <= sl) or (side == "SHORT" and price >= sl)
                 hit_tp = (side == "LONG" and price >= tp) or (side == "SHORT" and price <= tp)

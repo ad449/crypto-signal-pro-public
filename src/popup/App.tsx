@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import browser from 'webextension-polyfill';
 import type { Signal, UserSettings } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
@@ -11,6 +11,20 @@ type EngineStatus = 'online' | 'bootstrapping' | 'offline';
 interface UrgentSignal extends Signal {
   isUrgent: boolean;
   detectedAt: number;
+}
+
+interface NearSignal {
+  pair: string;
+  timeframe: string;
+  type: 'LONG' | 'SHORT';
+  score: number;
+  price: number;
+  price_str: string;
+  rsi: number;
+  adx: number;
+  pct_to_ema21: number;
+  slope: number;
+  reasons: string[];
 }
 
 // ── Sound player — runs in popup DOM context (background can't play audio) ────
@@ -65,6 +79,34 @@ const App: React.FC = () => {
   const [engineStatus, setEngineStatus] = useState<EngineStatus>('offline');
   const [urgentSignal, setUrgentSignal] = useState<UrgentSignal | null>(null);
   const [enginePairsMonitored, setEnginePairsMonitored] = useState<number>(0);
+  const [watchlistOpen, setWatchlistOpen]   = useState(false);
+  const [nearSignals,   setNearSignals]     = useState<NearSignal[]>([]);
+  const [nearLoading,   setNearLoading]     = useState(false);
+  const [nearFilter,    setNearFilter]      = useState<'ALL'|'LONG'|'SHORT'>('ALL');
+  const nearIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const fetchNearSignals = useCallback(async () => {
+    setNearLoading(true);
+    try {
+      const r = await fetch('http://localhost:8732/near-signals?limit=50', { signal: AbortSignal.timeout(6000) });
+      if (r.ok) {
+        const d = await r.json();
+        setNearSignals((d.pairs || []) as NearSignal[]);
+      }
+    } catch { /* engine may be bootstrapping */ }
+    setNearLoading(false);
+  }, []);
+
+  // Open/close watchlist drawer + auto-refresh
+  useEffect(() => {
+    if (watchlistOpen) {
+      fetchNearSignals();
+      nearIntervalRef.current = setInterval(fetchNearSignals, 30_000);
+    } else {
+      if (nearIntervalRef.current) clearInterval(nearIntervalRef.current);
+    }
+    return () => { if (nearIntervalRef.current) clearInterval(nearIntervalRef.current); };
+  }, [watchlistOpen, fetchNearSignals]);
 
   // Load signals and check for pending signal from notification click
   useEffect(() => {
@@ -234,11 +276,26 @@ const App: React.FC = () => {
           </div>
         </div>
         <div className="header__actions">
-          {view === 'signals' && (
-            <button className="header__btn" onClick={handleDebugSignal} title="Generate test signal">
-              🔔 Test
-            </button>
-          )}
+          <button
+            className="header__btn"
+            onClick={() => setWatchlistOpen(o => !o)}
+            title="Upcoming Signals Watchlist"
+            style={{ color: '#a78bfa', borderColor: 'rgba(167,139,250,0.3)', position: 'relative' }}
+          >
+            👁{nearSignals.length > 0 && !watchlistOpen && (
+              <span style={{
+                position: 'absolute', top: -4, right: -4,
+                background: '#a78bfa', color: '#0d1117',
+                fontSize: 9, fontWeight: 900, borderRadius: '50%',
+                width: 14, height: 14, display: 'flex', alignItems: 'center', justifyContent: 'center'
+              }}>{nearSignals.length > 99 ? '99' : nearSignals.length}</span>
+            )}
+          </button>
+          <button
+            className="header__btn"
+            onClick={handleDebugSignal} title="Generate test signal">
+            🔔 Test
+          </button>
           <button
             className="header__btn"
             onClick={handleTestSound}
@@ -270,6 +327,22 @@ const App: React.FC = () => {
             style={{ color: '#3fb950', borderColor: 'rgba(63,185,80,0.3)' }}
           >
             💹
+          </button>
+          <button
+            className="header__btn"
+            onClick={() => window.open('http://localhost:8732/chart', '_blank', 'noopener,noreferrer')}
+            title="Signal Chart — candlestick chart for open signals with Entry/SL/TP"
+            style={{ color: '#34d399', borderColor: 'rgba(52,211,153,0.35)' }}
+          >
+            🚀
+          </button>
+          <button
+            className="header__btn"
+            onClick={() => window.open('http://localhost:8732/plan', '_blank', 'noopener,noreferrer')}
+            title="Trading Plan — $70 capital × 10× leverage plan with rules & projections"
+            style={{ color: '#fbbf24', borderColor: 'rgba(251,191,36,0.35)' }}
+          >
+            📋
           </button>
           <button
             className="header__btn"
@@ -398,6 +471,167 @@ const App: React.FC = () => {
           />
         )}
 
+      </div>
+
+      {/* ── UPCOMING SIGNALS WATCHLIST DRAWER ─────────────────────────────── */}
+      <div style={{
+        position: 'fixed', top: 0, right: 0, bottom: 0,
+        width: watchlistOpen ? '100%' : 0,
+        overflow: 'hidden',
+        transition: 'width 0.25s cubic-bezier(0.4,0,0.2,1)',
+        background: '#0a0e17',
+        zIndex: 1000,
+        display: 'flex', flexDirection: 'column',
+        borderLeft: watchlistOpen ? '1px solid rgba(167,139,250,0.2)' : 'none',
+      }}>
+        {watchlistOpen && (
+          <>
+            {/* Drawer header */}
+            <div style={{
+              padding: '12px 14px 10px',
+              background: 'linear-gradient(135deg, #0f0d1a, #150f2a)',
+              borderBottom: '1px solid rgba(167,139,250,0.15)',
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0
+            }}>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: '#a78bfa' }}>👁 Upcoming Signals</div>
+                <div style={{ fontSize: 10, color: '#475569', marginTop: 2 }}>
+                  {nearLoading ? 'Scanning…' : `${nearSignals.length} pairs near trigger · auto-refresh 30s`}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button onClick={fetchNearSignals} style={{
+                  background: 'rgba(167,139,250,.1)', border: '1px solid rgba(167,139,250,.2)',
+                  borderRadius: 6, padding: '4px 10px', color: '#a78bfa', fontSize: 11,
+                  fontWeight: 700, cursor: nearLoading ? 'wait' : 'pointer'
+                }}>{nearLoading ? '…' : '↻'}</button>
+                <button onClick={() => setWatchlistOpen(false)} style={{
+                  background: 'rgba(255,255,255,.05)', border: '1px solid rgba(255,255,255,.1)',
+                  borderRadius: 6, padding: '4px 10px', color: '#94a3b8', fontSize: 12,
+                  fontWeight: 700, cursor: 'pointer'
+                }}>✕</button>
+              </div>
+            </div>
+
+            {/* Filter tabs */}
+            <div style={{
+              display: 'flex', gap: 4, padding: '8px 12px',
+              borderBottom: '1px solid rgba(255,255,255,.05)', flexShrink: 0,
+              background: '#0d1117'
+            }}>
+              {(['ALL','LONG','SHORT'] as const).map(f => (
+                <button key={f} onClick={() => setNearFilter(f)} style={{
+                  flex: 1, padding: '5px 0', border: 'none', borderRadius: 6,
+                  fontSize: 11, fontWeight: 700, cursor: 'pointer', transition: 'all .15s',
+                  background: nearFilter === f
+                    ? (f === 'LONG' ? 'rgba(52,211,153,.18)' : f === 'SHORT' ? 'rgba(248,113,113,.18)' : 'rgba(167,139,250,.18)')
+                    : 'rgba(255,255,255,.04)',
+                  color: nearFilter === f
+                    ? (f === 'LONG' ? '#34d399' : f === 'SHORT' ? '#f87171' : '#a78bfa')
+                    : '#475569',
+                }}>
+                  {f === 'ALL' ? `All (${nearSignals.length})` :
+                   f === 'LONG' ? `🟢 Long (${nearSignals.filter(s=>s.type==='LONG').length})` :
+                                  `🔴 Short (${nearSignals.filter(s=>s.type==='SHORT').length})`}
+                </button>
+              ))}
+            </div>
+
+            {/* Signal list */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '8px 10px' }}>
+              {nearSignals
+                .filter(s => nearFilter === 'ALL' || s.type === nearFilter)
+                .sort((a, b) => b.score - a.score)
+                .map((s, i) => {
+                  const isLong = s.type === 'LONG';
+                  const scoreColor = s.score >= 90 ? '#f87171' : s.score >= 75 ? '#fbbf24' : '#a78bfa';
+                  return (
+                    <div key={`${s.pair}_${s.timeframe}_${i}`} style={{
+                      padding: '9px 10px', marginBottom: 6, borderRadius: 8,
+                      background: '#111827', border: '1px solid rgba(255,255,255,.06)',
+                      transition: 'border-color .15s',
+                    }}>
+                      {/* Top row */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <span style={{ fontSize: 13, fontWeight: 800, color: '#e2e8f0' }}>
+                            {s.pair.replace('USDT', '')}
+                          </span>
+                          <span style={{
+                            fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5,
+                            background: isLong ? 'rgba(52,211,153,.12)' : 'rgba(248,113,113,.12)',
+                            color: isLong ? '#34d399' : '#f87171'
+                          }}>{s.type}</span>
+                          <span style={{ fontSize: 10, color: '#475569', padding: '1px 5px',
+                            background: 'rgba(255,255,255,.04)', borderRadius: 4 }}>{s.timeframe}</span>
+                        </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#e2e8f0' }}>{s.price_str}</div>
+                        </div>
+                      </div>
+
+                      {/* Readiness bar */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
+                        <div style={{ flex: 1, height: 4, borderRadius: 2, background: 'rgba(255,255,255,.07)', overflow: 'hidden' }}>
+                          <div style={{
+                            height: '100%', borderRadius: 2,
+                            width: `${s.score}%`, background: scoreColor,
+                            transition: 'width .4s'
+                          }} />
+                        </div>
+                        <span style={{ fontSize: 10, fontWeight: 800, color: scoreColor, flexShrink: 0 }}>
+                          {s.score}%
+                        </span>
+                      </div>
+
+                      {/* Stats chips */}
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                        {[
+                          { lbl: 'RSI',  val: s.rsi?.toFixed(0),   color: (s.rsi>=60||s.rsi<=40) ? '#fbbf24' : '#64748b' },
+                          { lbl: 'ADX',  val: s.adx?.toFixed(0),   color: s.adx>=25 ? '#34d399' : '#64748b' },
+                          { lbl: 'EMA',  val: `${s.pct_to_ema21?.toFixed(1)}%`, color: '#94a3b8' },
+                          { lbl: 'Slp',  val: `${s.slope?.toFixed(2)}%`, color: s.slope<0 ? '#f87171' : '#34d399' },
+                        ].map(({ lbl, val, color }) => (
+                          <div key={lbl} style={{
+                            display: 'flex', gap: 3, alignItems: 'center',
+                            padding: '2px 6px', borderRadius: 5,
+                            background: 'rgba(255,255,255,.04)', fontSize: 10
+                          }}>
+                            <span style={{ color: '#475569' }}>{lbl}</span>
+                            <span style={{ color, fontWeight: 700 }}>{val}</span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Reasons */}
+                      {s.reasons?.length > 0 && (
+                        <div style={{ marginTop: 5, fontSize: 10, color: '#475569', lineHeight: 1.5 }}>
+                          {s.reasons.slice(0, 2).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+              {nearSignals.filter(s => nearFilter === 'ALL' || s.type === nearFilter).length === 0 && !nearLoading && (
+                <div style={{ textAlign: 'center', padding: '40px 20px', color: '#374151' }}>
+                  <div style={{ fontSize: 28, marginBottom: 10 }}>📭</div>
+                  <div style={{ fontSize: 12 }}>No pairs near signal threshold right now</div>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div style={{
+              padding: '8px 14px', borderTop: '1px solid rgba(255,255,255,.05)',
+              fontSize: 10, color: '#374151', background: '#0d1117', flexShrink: 0,
+              display: 'flex', justifyContent: 'space-between'
+            }}>
+              <span>Score = proximity to EMA21 + RSI zone + ADX + slope</span>
+              <span style={{ color: '#a78bfa' }}>≥90% = imminent 🔴</span>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

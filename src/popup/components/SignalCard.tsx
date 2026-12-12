@@ -236,6 +236,19 @@ const SignalCard: React.FC<Props> = ({ signal, onClick, onApplyToTV }) => {
             >
               📈 Zone
             </button>
+            {/* Our own Signal Chart */}
+            <button
+              className="btn-tv"
+              onClick={e => {
+                e.stopPropagation();
+                window.open('http://localhost:8732/chart', '_blank', 'noopener,noreferrer');
+              }}
+              title="Open our Signal Chart with entry/SL/TP lines on separate page"
+              aria-label="Open Signal Chart"
+              style={{ fontSize: 11, padding: '5px 8px', background: 'rgba(52,211,153,0.15)', borderColor: 'rgba(52,211,153,0.4)' }}
+            >
+              🚀 ChartPro
+            </button>
           </div>
         </div>
       </div>

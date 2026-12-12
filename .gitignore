@@ -64,3 +64,11 @@ src/pagekey
 
 # ── Candle snapshots (pushed to candle-data branch separately) ────────────────
 python-engine/candle_snapshots/
+python-engine/ai_config.json
+python-engine/ai_status.json
+python-engine/models_test/
+python-engine/models_backup/
+python-engine/spike_cooldowns.json
+signals.db
+python-engine/proxy_pool.json
+python-engine/aiconfig*
