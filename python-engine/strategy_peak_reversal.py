@@ -265,6 +265,10 @@ def compute_peak_reversal_signals(
         elif e7 > e21 > e50: stack = "Bull 7>21>50"
         else:                stack = "Mixed"
 
+    # ADX — fix: compute from candle data (was hardcoded 0.0)
+    adx_arr = talib.ADX(highs, lows, closes, timeperiod=14)
+    cur_adx = float(adx_arr[i]) if not np.isnan(adx_arr[i]) else 0.0
+
     # Mark cooldown
     _last_fire[ck] = i
 
@@ -301,8 +305,8 @@ def compute_peak_reversal_signals(
             'patternScore':     len(patterns) * 6,
             'fvgScore':         0,
             'structScore':      score // 3,
-            'adx':              0.0,
-            'adx_strong':       False,
+            'adx':              float(round(cur_adx, 1)),
+            'adx_strong':       cur_adx >= 25,
             'bb_pos':           0.0,
             'at_lower_bb':      False,
             'at_upper_bb':      False,

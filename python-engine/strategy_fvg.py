@@ -154,6 +154,7 @@ def compute_fvg_signals(
     rsi_arr  = talib.RSI(closes, 14)
     atr_arr  = talib.ATR(highs, lows, closes, 14)
     _, _, macd_hist = talib.MACD(closes, 12, 26, 9)
+    adx_arr  = talib.ADX(highs, lows, closes, 14)
 
     if any(np.isnan(v) for v in [rsi_arr[i], atr_arr[i]]):
         return []
@@ -164,6 +165,7 @@ def compute_fvg_signals(
     cur_open  = float(opens[i])
     cur_rsi   = float(rsi_arr[i])
     cur_atr   = float(atr_arr[i])
+    cur_adx   = float(adx_arr[i]) if not np.isnan(adx_arr[i]) else 0.0
     mh        = float(macd_hist[i])
     mh_prev   = float(macd_hist[i - 1])
 
@@ -332,8 +334,8 @@ def compute_fvg_signals(
             'nearLevel':        None,
             'patternScore':     0,
             'structScore':      confidence // 3,
-            'adx':              0.0,
-            'adx_strong':       False,
+            'adx':              float(round(cur_adx, 1)),
+            'adx_strong':       cur_adx >= 25,
             'bb_pos':           0.5,
             'at_lower_bb':      False,
             'at_upper_bb':      False,

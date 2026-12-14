@@ -47,6 +47,10 @@ from strategy_breakout_long import check_breakout_long, clear_cooldowns as _clea
 from strategy_pdh_pdl import check_pdh_pdl, clear_cooldowns as _clear_pdh_cooldowns
 from strategy_peak_reversal import compute_peak_reversal_signals, clear_cooldowns as _clear_peak_cooldowns
 from strategy_fvg           import compute_fvg_signals,           clear_cooldowns as _clear_fvg_cooldowns
+from strategy_vwap_rejection  import compute_vwap_rejection_signals,  clear_cooldowns as _clear_vwap_cooldowns
+from strategy_rsi_divergence  import compute_rsi_divergence_signals,  clear_cooldowns as _clear_div_cooldowns
+from strategy_ema_crossover   import compute_ema_crossover_signals,   clear_cooldowns as _clear_xo_cooldowns
+from strategy_liquidity_grab  import compute_liquidity_grab_signals,  clear_cooldowns as _clear_liq_cooldowns
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # ── DEMO TRADING ──────────────────────────────────────────────────────────────
 # $200 paper account with real Binance prices, $10 margin × 5x leverage per trade.
@@ -189,7 +193,8 @@ def _notify_bot(sig: dict):
     conf       = sig.get('confidence', 0)
 
     # Strategies that intentionally skip ML (proven by backtest)
-    NO_ML_STRATEGIES = {'VOLUME_SPIKE_PUMP', 'BREAKOUT_LONG'}
+    NO_ML_STRATEGIES = {'VOLUME_SPIKE_PUMP', 'BREAKOUT_LONG', 'VWAP_REJECTION',
+                        'RSI_DIVERGENCE', 'EMA_CROSSOVER', 'LIQUIDITY_GRAB'}
 
     is_no_ml = strategy in NO_ML_STRATEGIES or (not ml_score and not strategy)
 
@@ -469,12 +474,43 @@ def get_prices(pairs: str = ""):
 def get_candles(pair: str, tf: str, limit: int = 150):
     """
     Returns last `limit` candles for a given pair and timeframe.
-    Query: /candles?pair=BTCUSDT&tf=15m&limit=150
-    Returns: {"pair": ..., "tf": ..., "candles": [{time, open, high, low, close, volume}, ...]}
-    If the key is not found in candle_store, returns {"candles": []} (never 404).
+    Falls back to Binance REST API if candle_store data is stale (> 2 candle periods old).
     """
+    import time as _time, requests as _req
+
     key = f"{pair.upper()}_{tf}"
     store_candles = candle_store.get(key, [])
+
+    # Check freshness — if last candle is older than 2× the timeframe, fetch fresh from Binance
+    tf_seconds = {'1m':60,'3m':180,'5m':300,'15m':900,'30m':1800,
+                  '1h':3600,'2h':7200,'4h':14400,'6h':21600,'1d':86400}.get(tf, 3600)
+    stale = True
+    if store_candles:
+        last_ts = int(store_candles[-1].get('time', 0))
+        if last_ts > 9_999_999_999: last_ts = last_ts // 1000
+        stale = (_time.time() - last_ts) > tf_seconds * 2
+
+    if stale:
+        # Fetch fresh from Binance Futures REST
+        try:
+            r = _req.get(
+                'https://fapi.binance.com/fapi/v1/klines',
+                params={'symbol': pair.upper(), 'interval': tf, 'limit': min(limit, 500)},
+                timeout=8
+            )
+            if r.status_code == 200:
+                fresh = []
+                for k in r.json():
+                    fresh.append({
+                        'time':   int(k[0]) // 1000,
+                        'open':   float(k[1]), 'high': float(k[2]),
+                        'low':    float(k[3]), 'close': float(k[4]),
+                        'volume': float(k[5]),
+                    })
+                return {'pair': pair.upper(), 'tf': tf, 'candles': fresh[-limit:], 'source': 'binance_rest'}
+        except Exception as _e:
+            pass   # fall through to stale store data
+
     last_n = store_candles[-limit:] if store_candles else []
     result = []
     for c in last_n:
@@ -486,7 +522,7 @@ def get_candles(pair: str, tf: str, limit: int = 150):
             "close":  float(c["close"]),
             "volume": float(c.get("volume", 0)),
         })
-    return {"pair": pair.upper(), "tf": tf, "candles": result}
+    return {"pair": pair.upper(), "tf": tf, "candles": result, "source": "candle_store"}
 
 @app.get("/plan")
 async def plan_page():
@@ -845,13 +881,18 @@ def get_config():
         "strategies": {
             "VOLUME_SPIKE_PUMP":    {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 83.3, "note": "15m only — 5m disabled (0% WR)"},
             "FVG_FILL":             {"active": True,  "timeframes": ["1h"],        "min_conf": 77,  "wr": 88.9, "note": "conf≥77 + fill≥50% + RSI<55 + size≤2.5ATR + BTC 4h≥−1.5%"},
-            "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 75.0, "note": "4h only"},
+            "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 75.0, "note": "4h only — EMA stack + RSI entry gates added"},
             "BREAKOUT_LONG":        {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 100.0,"note": ""},
             "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 100.0,"note": "bear market only"},
             "RSI_CONFLUENCE":       {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 75.0, "note": ""},
             "EMA_BULL_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 50.0, "note": "monitoring"},
             "BB_RANGE":             {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 69.0, "note": "ADX<22 squeeze + band-touch reversion"},
+            "VWAP_REJECTION":       {"active": True,  "timeframes": ["1h","4h"],   "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
+            "RSI_DIVERGENCE":       {"active": True,  "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
+            "EMA_CROSSOVER":        {"active": True,  "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
+            "LIQUIDITY_GRAB":       {"active": True,  "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
             "MTF_SHORT":            {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 1.3,  "note": "DISABLED — 1.3% WR on 1h, 157 losses"},
+            "PUMP_EXHAUSTION_SHORT":{"active": False, "timeframes": [],            "min_conf": 0,   "wr": 52.0, "note": "DISABLED — 27L/29W barely 52%, all recent are losses"},
             "VOLUME_SPIKE_DUMP":    {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 0.0,  "note": "DISABLED — 0% WR, 3 losses"},
             "VOLUME_SPIKE_PUMP_5m": {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 0.0,  "note": "DISABLED — 0% WR on 5m"},
         },
@@ -2266,10 +2307,16 @@ async def run_analysis(pair: str, tf: str):
                     tf_s_b = {'4h': 14400, '6h': 21600}[tf]
                     if time.time() - bs['candleTime'] > 1 * tf_s_b: continue
                     # ML score
-                    # EMA_BEAR_PB is ML-EXEMPT: 4W/0L (100% WR) live — ML model scores
-                    # bear pullbacks 0.43-0.56 which wrongly blocks our best strategy.
-                    # Strategy fires only in confirmed BTC BEAR + strict EMA gates already.
-                    ml_thresh_b = 0.0   # exempt from ML threshold — rely on strategy gates
+                    # EMA_BEAR_EMA21: historically 24.7% WR — ML separates wins (0.736) vs losses (0.615).
+                    # EMA_BEAR_EMA50: 46.5% WR — ML separates wins (0.755) vs losses (0.662).
+                    # Apply per-subtype thresholds based on backtest data:
+                    _setup = bs.get('setup_type','')
+                    if 'EMA21' in _setup:
+                        ml_thresh_b = 0.65   # EMA21 24.7% raw WR → needs stricter gate
+                    elif 'EMA50' in _setup:
+                        ml_thresh_b = 0.60   # EMA50 46.5% raw WR → moderate gate
+                    else:
+                        ml_thresh_b = 0.60   # default for other EMA_BEAR subtypes
                     _save_pre_ml(bs, strategy=f'EMA_BEAR_{bs.get("setup_type","BEAR_PB")}', ml_threshold=ml_thresh_b)
                     _, ml_score_b, _ = is_signal_approved(bs)
                     bs['ml_score'] = round(ml_score_b, 3)
@@ -2392,6 +2439,27 @@ async def run_analysis(pair: str, tf: str):
                     # Stale guard: max 1 candle period
                     if time.time() - ps['candleTime'] > 1 * 14400: continue
 
+                    # ── Gate: EMA stack — block counter-trend SHORTs ─────────
+                    # Data: PEAK_REV losses have bullish EMA, wins have Mixed/Bear.
+                    _ema_stk = ps['indicators'].get('emaStack', 'N/A')
+                    if 'Full Bull' in _ema_stk:
+                        log.debug(f"[PEAK EMA] {pair} emaStack={_ema_stk} — Full Bull, skipping SHORT")
+                        continue
+                    if 'Bull' in _ema_stk:
+                        # Partial bull — only allow if extreme exhaustion
+                        _peak_rsi_v = ps['indicators'].get('peak_rsi', 0)
+                        if _peak_rsi_v < 75:
+                            log.debug(f"[PEAK EMA] {pair} emaStack={_ema_stk} peakRSI={_peak_rsi_v:.0f} < 75 — skipping SHORT")
+                            continue
+
+                    # ── Gate: RSI at entry must be ≤ 52 ─────────────────────
+                    # Data: PEAK_REV wins avg rsi_entry ~43, losses avg ~55.
+                    # Price must have already fallen meaningfully from peak.
+                    _rsi_entry = ps['indicators'].get('rsi', 100)
+                    if _rsi_entry > 52:
+                        log.debug(f"[PEAK RSI] {pair} rsi_entry={_rsi_entry:.1f} > 52 — price not fallen enough, skipping")
+                        continue
+
                     # ── Gate: 24h cooldown per pair after a PEAK_REVERSAL loss ─
                     # Data: KATUSDT fired twice in 12h, both lost. No re-entry allowed.
                     try:
@@ -2409,7 +2477,9 @@ async def run_analysis(pair: str, tf: str):
                             continue
                     except Exception: pass
                     # ML score
-                    ml_thresh_pk = 0.44   # same as pump exhaustion
+                    # Backtest: ML scores wins avg 0.788 vs losses avg 0.439 — strong separation.
+                    # CFX loss was 0.44 — this threshold would have blocked it.
+                    ml_thresh_pk = 0.50   # raised from 0.44 (backtest: blocks losses, keeps wins)
                     _save_pre_ml(ps, strategy='PEAK_REVERSAL_SHORT', ml_threshold=ml_thresh_pk)
                     _, ml_score_pk, _ = is_signal_approved(ps)
                     ps['ml_score'] = round(ml_score_pk, 3)
@@ -2612,6 +2682,120 @@ async def run_analysis(pair: str, tf: str):
                             )
             except Exception as ebk:
                 log.debug(f"Breakout long 1h error {pair} {tf}: {ebk}")
+
+        # ── VWAP Rejection (1h and 4h) — mean reversion at VWAP ─────────────
+        if tf in ('1h', '4h'):
+            try:
+                vwap_sigs = compute_vwap_rejection_signals(
+                    candles, pair, tf, btc_trend_cache=_btc_trend_cache
+                )
+                for vs in vwap_sigs:
+                    if vs.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    vwap_key = f"vwap_{pair}_{tf}_{vs['candleTime'] // 14400}"
+                    if vwap_key in last_signal: continue
+                    last_signal[vwap_key] = vs['candleTime']
+                    stale_secs = 3600 if tf == '1h' else 14400
+                    if time.time() - vs['candleTime'] > stale_secs: continue
+                    _save_pre_ml(vs, strategy='VWAP_REJECTION', ml_threshold=0.0)
+                    save_signal(vs)
+                    _notify_bot(vs)
+                    _alert_signal(vs, pair, tf)
+                    log.info(
+                        f"[VWAP REJ] {vs['type']} {pair} {tf} | "
+                        f"spike={vs['indicators']['spike_pct']:.1f}% | "
+                        f"vol={vs['indicators']['vol_ratio']:.1f}× | "
+                        f"RSI={vs['indicators']['rsi']:.0f} | "
+                        f"ADX={vs['indicators']['adx']:.0f} | "
+                        f"conf={vs['confidence']}% {vs['tier']} | "
+                        f"Entry:${vs['entry']:,.4f} | R:R 1:{vs['riskReward']}"
+                    )
+            except Exception as evwap:
+                log.debug(f"VWAP rejection error {pair} {tf}: {evwap}")
+
+        # ── RSI Divergence (4h) — momentum divergence reversal ───────────────
+        if tf == '4h':
+            try:
+                div_sigs = compute_rsi_divergence_signals(
+                    candles, pair, tf, btc_trend_cache=_btc_trend_cache
+                )
+                for ds in div_sigs:
+                    if ds.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    div_key = f"div_{pair}_{tf}_{ds['candleTime'] // 14400}"
+                    if div_key in last_signal: continue
+                    last_signal[div_key] = ds['candleTime']
+                    if time.time() - ds['candleTime'] > 14400: continue
+                    _save_pre_ml(ds, strategy='RSI_DIVERGENCE', ml_threshold=0.0)
+                    save_signal(ds)
+                    _notify_bot(ds)
+                    _alert_signal(ds, pair, tf)
+                    log.info(
+                        f"[RSI DIV] {ds['type']} {pair} {tf} | "
+                        f"rsiDiff={ds['indicators']['rsi_diff']:.1f}pt | "
+                        f"priceDiff={ds['indicators']['price_diff']:.1f}% | "
+                        f"span={ds['indicators']['span_bars']}bars | "
+                        f"ADX={ds['indicators']['adx']:.0f} | "
+                        f"conf={ds['confidence']}% {ds['tier']} | "
+                        f"Entry:${ds['entry']:,.4f} | R:R 1:{ds['riskReward']}"
+                    )
+            except Exception as ediv:
+                log.debug(f"RSI divergence error {pair} {tf}: {ediv}")
+
+        # ── EMA Crossover (4h) — EMA9/21 cross with EMA50 filter ────────────
+        if tf == '4h':
+            try:
+                xo_sigs = compute_ema_crossover_signals(
+                    candles, pair, tf, btc_trend_cache=_btc_trend_cache
+                )
+                for xs in xo_sigs:
+                    if xs.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    xo_key = f"xo_{pair}_{tf}_{xs['candleTime'] // 14400}"
+                    if xo_key in last_signal: continue
+                    last_signal[xo_key] = xs['candleTime']
+                    if time.time() - xs['candleTime'] > 14400: continue
+                    _save_pre_ml(xs, strategy='EMA_CROSSOVER', ml_threshold=0.0)
+                    save_signal(xs)
+                    _notify_bot(xs)
+                    _alert_signal(xs, pair, tf)
+                    log.info(
+                        f"[EMA XO] {xs['type']} {pair} {tf} | "
+                        f"EMA9={xs['indicators']['ema9']:.6g} "
+                        f"EMA21={xs['indicators']['ema21']:.6g} "
+                        f"EMA50={xs['indicators']['ema50']:.6g} | "
+                        f"vol={xs['indicators']['vol_ratio']:.1f}× | "
+                        f"ADX={xs['indicators']['adx']:.0f} | "
+                        f"conf={xs['confidence']}% {xs['tier']} | "
+                        f"Entry:${xs['entry']:,.4f} | R:R 1:{xs['riskReward']}"
+                    )
+            except Exception as exo:
+                log.debug(f"EMA crossover error {pair} {tf}: {exo}")
+
+        # ── Liquidity Grab (4h) — stop hunt / wick sweep reversal ───────────
+        if tf == '4h':
+            try:
+                liq_sigs = compute_liquidity_grab_signals(
+                    candles, pair, tf, btc_trend_cache=_btc_trend_cache
+                )
+                for ls in liq_sigs:
+                    if ls.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    liq_key = f"liq_{pair}_{tf}_{ls['candleTime'] // 14400}"
+                    if liq_key in last_signal: continue
+                    last_signal[liq_key] = ls['candleTime']
+                    if time.time() - ls['candleTime'] > 14400: continue
+                    _save_pre_ml(ls, strategy='LIQUIDITY_GRAB', ml_threshold=0.0)
+                    save_signal(ls)
+                    _notify_bot(ls)
+                    _alert_signal(ls, pair, tf)
+                    log.info(
+                        f"[LIQ GRAB] {ls['type']} {pair} {tf} | "
+                        f"sweep={ls['indicators']['sweep_pct']:.1f}% | "
+                        f"wick={ls['indicators']['wick_size_pct']:.1f}% | "
+                        f"vol={ls['indicators']['vol_ratio']:.1f}× | "
+                        f"RSI={ls['indicators']['rsi']:.0f} | "
+                        f"conf={ls['confidence']}% {ls['tier']} | "
+                        f"Entry:${ls['entry']:,.4f} | R:R 1:{ls['riskReward']}"
+                    )
+            except Exception as eliq:
+                log.debug(f"Liquidity grab error {pair} {tf}: {eliq}")
 
     except Exception as e:
         log.error(f"Analysis error {pair} {tf}: {e}")
@@ -3086,18 +3270,14 @@ async def check_outcomes():
                     elif not is_long and c['low'] < peak:
                         peak = c['low']
 
-                    # ── Phase 1: before TP — fixed SL check on candle CLOSE ──
-                    # Policy: SL confirmed when candle CLOSES beyond the SL level.
-                    # Wick touches do NOT count — this prevents noise-outs on wicks
-                    # and matches what a real stop-limit order on exchange would do
-                    # (stop triggers on mark price, fills on close ≈ SL level).
-                    # Uniform across all strategies and timeframes.
+                    # ── Phase 1: Step-up trail — strategy-specific activation ──
+                    # 4h/1h strategies: activate at +0.8R (confirmed +7-10R moves)
+                    # 15m Vol Spike: activate at +1.0R (avoids premature exit on retracement)
+                    # Once active: steps lock profit every 0.5R, runs to 20R+
                     if not tp_already_hit:
-                        tp_hit = (c['high'] >= tp) if is_long else (c['low'] <= tp)
-                        # Candle-close confirmation: close must breach SL (not just wick)
+                        # Candle-close SL check
                         sl_hit = (c['close'] <= sl_orig) if is_long else (c['close'] >= sl_orig)
-
-                        if sl_hit and not tp_hit:
+                        if sl_hit:
                             rr = -1.0
                             tf_secs_cd = {'1h':3600,'4h':14400,'6h':21600}.get(row['timeframe'], 14400)
                             last_signal[f"cooldown_{row['pair']}_{row['timeframe']}"] = \
@@ -3106,28 +3286,35 @@ async def check_outcomes():
                             update_signal_outcome(row['id'], 'LOSS', sl_orig, rr)
                             resolved = True; break
 
-                        if tp_hit:
-                            # TP cleared — switch to step-up trail mode
+                        # Strategy-specific activation threshold
+                        try:
+                            _ind = json.loads(row.get('indicators','{}')) if isinstance(row.get('indicators'),str) else {}
+                            _strat = _ind.get('setup_type') or _ind.get('strategy','')
+                        except Exception:
+                            _strat = ''
+                        # 15m Vol Spike retraces heavily → need +1.0R before trail locks in
+                        _trail_thresh = 1.0 if (row['timeframe']=='15m' and 'VOLUME_SPIKE' in _strat.upper()) else 0.8
+
+                        cur_r = ((peak-entry)/sl_dist if is_long else (entry-peak)/sl_dist)
+                        if cur_r >= _trail_thresh:
                             tp_already_hit  = True
                             trailing_active = True
-                            trailing_sl     = sl_orig   # will step up immediately
-                            log.info(f"[TRAIL] {row['pair']} TP HIT @ ${tp:.6g} — step-up trail now active")
-                            # Send Telegram: TP hit, trail engaged
+                            trailing_sl     = sl_orig
+                            log.info(f"[TRAIL] {row['pair']} +{_trail_thresh}R reached — step-up trail active (runs unlimited)")
                             try:
                                 from tg_sender import send_telegram as _tg
                                 import json as _j
                                 _cfg = _j.load(open('bot_config.json'))
                                 if _cfg['telegram'].get('enabled', True):
                                     _tg(
-                                        f"✅ <b>TP HIT — Trail Now Active</b>\n"
+                                        f"🎯 <b>Trail Activated +{_trail_thresh}R</b>\n"
                                         f"📌 {row['pair']} {row['type']} | {row['timeframe']}\n"
-                                        f"💰 TP cleared @ <code>${tp:.6g}</code>\n"
-                                        f"🎯 Step-up trail engaged — locking profit in 0.5R steps\n"
-                                        f"🛡 Trail SL starts @ <code>${sl_orig:.6g}</code> (original SL)\n"
-                                        f"📊 Signal: #{row['id'][:8]}"
+                                        f"🛡 Breakeven locked — SL at entry\n"
+                                        f"🚀 Step-up trail running — no fixed TP cap\n"
+                                        f"📊 #{row['id'][:8]}"
                                     )
                             except Exception as _te:
-                                log.debug(f"[TRAIL] Telegram TP alert failed: {_te}")
+                                log.debug(f"[TRAIL] alert failed: {_te}")
 
                     # ── Phase 2: after TP — step-up trail ────────────────────
                     if tp_already_hit and trailing_active:
@@ -3725,6 +3912,10 @@ async def _background_startup():
     _clear_peak_cooldowns()       # reset peak reversal SHORT dedup on restart
     _clear_pdh_cooldowns()        # reset PDH/PDL rejection dedup on restart
     _clear_fvg_cooldowns()        # reset FVG fill dedup on restart
+    _clear_vwap_cooldowns()       # reset VWAP rejection dedup on restart
+    _clear_div_cooldowns()        # reset RSI divergence dedup on restart
+    _clear_xo_cooldowns()         # reset EMA crossover dedup on restart
+    _clear_liq_cooldowns()        # reset liquidity grab dedup on restart
 
     # ── Long-running tasks wrapped in supervisor for auto-restart ─────────────
     asyncio.create_task(supervised_task('binance_websocket',    binance_websocket))
