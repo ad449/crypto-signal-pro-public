@@ -77,10 +77,6 @@ const SignalCard: React.FC<Props> = ({ signal, onClick, onApplyToTV }) => {
   return (
     <div
       className={`signal-card signal-card--${side}`}
-      onClick={onClick}
-      role="button"
-      tabIndex={0}
-      onKeyDown={e => e.key === 'Enter' && onClick()}
     >
       <div className="signal-card__inner">
 

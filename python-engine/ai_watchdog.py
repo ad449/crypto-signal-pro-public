@@ -58,7 +58,15 @@ def gather_snapshot():
                           'mode': h.get('active_mode'), 'trend': h.get('market_trend'),
                           'trend_reason': h.get('btc_trend_reason','')[:120]}
     except Exception:
-        snap['engine'] = {'status': 'OFFLINE'}
+        # Retry once before marking offline (avoids false alert during engine restart)
+        import time as _t; _t.sleep(8)
+        try:
+            h2 = requests.get(f'{ENGINE_URL}/health', timeout=5).json()
+            snap['engine'] = {'status': h2.get('status'), 'pairs': h2.get('pairs_monitored'),
+                              'mode': h2.get('active_mode'), 'trend': h2.get('market_trend'),
+                              'trend_reason': h2.get('btc_trend_reason','')[:120]}
+        except Exception:
+            snap['engine'] = {'status': 'OFFLINE'}
 
     # DB stats
     conn = sqlite3.connect(DB_PATH); conn.row_factory = sqlite3.Row

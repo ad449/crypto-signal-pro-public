@@ -1,0 +1,10 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    "EMA_TREND SHORT RSI ceiling is 62, spec says 58 — change RSI_SHORT_HI to 58 in strategy_ema_trend.py.",
+    "numpy ADX fallback uses simple rolling mean instead of Wilder smoothing in both strategy files — produces 3–8 ADX point underestimate vs TA-Lib, inflating signal count in numpy-only environments.",
+    "strategy_ema_trend.py has no BTC 4h ±1.5% skip parameter — strategy_bb_range.py correctly implements it; asymmetry looks like an omission; document or add the filter.",
+    "Neither strategy was integrated into main.py — correct given failed backtest (BB_RANGE 30.5% WR, EMA_TREND 12.5% WR, both far below 60%/+0.10R gate), but spec deviations above must be fixed before re-backtest and future integration review."
+  ],
+  "reviewDoc": "/media/adveeha/ad2/extention/.agents/tasks/range-trend-review.md"
+}

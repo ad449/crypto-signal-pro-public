@@ -1,0 +1,314 @@
+======================================================================
+FOREX & EQUITIES STRATEGY BACKTEST — Crypto Signal Pro Engine
+Started: 2026-12-13 07:02 UTC
+======================================================================
+
+--- EURUSD=X [1h] (Forex) ---
+  Rows: 12205
+
+--- EURUSD=X [4h] (Forex) ---
+  Rows: 3146
+
+--- EURUSD=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- GBPUSD=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- GBPUSD=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- GBPUSD=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- USDJPY=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- USDJPY=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- USDJPY=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- AUDUSD=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- AUDUSD=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- AUDUSD=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- USDCAD=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- USDCAD=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- USDCAD=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- USDCHF=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- USDCHF=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- USDCHF=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- NZDUSD=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- NZDUSD=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- NZDUSD=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- EURJPY=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- EURJPY=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- EURJPY=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- GBPJPY=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- GBPJPY=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- GBPJPY=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- EURGBP=X [1h] (Forex) ---
+  [SKIP] No usable data
+
+--- EURGBP=X [4h] (Forex) ---
+  [SKIP] No usable data
+
+--- EURGBP=X [1d] (Forex) ---
+  [SKIP] No usable data
+
+--- SPY [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- SPY [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- SPY [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- QQQ [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- QQQ [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- QQQ [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- DIA [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- DIA [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- DIA [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- IWM [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- IWM [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- IWM [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- GLD [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- GLD [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- GLD [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- SLV [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- SLV [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- SLV [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- USO [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- USO [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- USO [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- EEM [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- EEM [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- EEM [1d] (Equities) ---
+  [SKIP] No usable data
+
+--- VXX [1h] (Equities) ---
+  [SKIP] No usable data
+
+--- VXX [4h] (Equities) ---
+  [SKIP] No usable data
+
+--- VXX [1d] (Equities) ---
+  [SKIP] No usable data
+
+
+======================================================================
+RESULTS SUMMARY
+======================================================================
+
+============================================================
+STRATEGY: BB_RANGE
+============================================================
+  1h   | Forex     | n=1299 | WR= 22.3% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.102R | Timeout=22.8%
+      -> EURUSD=X     n=1299 WR= 22.3% EV=-0.102R
+  1h   | Equities  | No signals
+  4h   | Forex     | n= 380 | WR= 30.3% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=+0.071R | Timeout=16.3%
+      -> EURUSD=X     n=380 WR= 30.3% EV=+0.071R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: EMA_TREND_FOLLOW
+============================================================
+  1h   | Forex     | n=2588 | WR= 17.3% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.143R | Timeout=33.8%
+      -> EURUSD=X     n=2588 WR= 17.3% EV=-0.143R
+  1h   | Equities  | No signals
+  4h   | Forex     | n= 481 | WR= 22.5% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.062R | Timeout=26.4%
+      -> EURUSD=X     n=481 WR= 22.5% EV=-0.062R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: ENGULFING_REVERSAL
+============================================================
+  1h   | Forex     | n= 161 | WR= 16.1% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.168R | Timeout=34.8%
+      -> EURUSD=X     n=161 WR= 16.1% EV=-0.168R
+  1h   | Equities  | No signals
+  4h   | Forex     | n=  49 | WR= 10.2% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.347R | Timeout=34.7%
+      -> EURUSD=X     n= 49 WR= 10.2% EV=-0.347R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: HIGHER_HIGH_BREAKOUT
+============================================================
+  1h   | Forex     | n= 409 | WR= 21.5% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.049R | Timeout=30.6%
+      -> EURUSD=X     n=409 WR= 21.5% EV=-0.049R
+  1h   | Equities  | No signals
+  4h   | Forex     | n= 100 | WR= 18.0% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.100R | Timeout=36.0%
+      -> EURUSD=X     n=100 WR= 18.0% EV=-0.100R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: LOWER_LOW_BREAKDOWN
+============================================================
+  1h   | Forex     | n= 460 | WR= 18.3% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.176R | Timeout=27.6%
+      -> EURUSD=X     n=460 WR= 18.3% EV=-0.176R
+  1h   | Equities  | No signals
+  4h   | Forex     | n= 122 | WR= 21.3% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.156R | Timeout=20.5%
+      -> EURUSD=X     n=122 WR= 21.3% EV=-0.156R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: MACD_CROSSOVER
+============================================================
+  1h   | Forex     | n= 119 | WR= 19.3% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.126R | Timeout=29.4%
+      -> EURUSD=X     n=119 WR= 19.3% EV=-0.126R
+  1h   | Equities  | No signals
+  4h   | Forex     | n=  34 | WR= 29.4% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=+0.147R | Timeout=26.5%
+      -> EURUSD=X     n= 34 WR= 29.4% EV=+0.147R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: RESISTANCE_REJECT
+============================================================
+  1h   | Forex     | n=1181 | WR= 18.0% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.091R | Timeout=36.7%
+      -> EURUSD=X     n=1181 WR= 18.0% EV=-0.091R
+  1h   | Equities  | No signals
+  4h   | Forex     | n= 192 | WR= 13.5% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.172R | Timeout=42.2%
+      -> EURUSD=X     n=192 WR= 13.5% EV=-0.172R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: RSI_EXTREME
+============================================================
+  1h   | Forex     | n= 306 | WR= 13.7% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=-0.206R | Timeout=38.2%
+      -> EURUSD=X     n=306 WR= 13.7% EV=-0.206R
+  1h   | Equities  | No signals
+  4h   | Forex     | n=  72 | WR= 23.6% | AvgWin=+2.00R | AvgLoss=-1.00R | EV=+0.028R | Timeout=31.9%
+      -> EURUSD=X     n= 72 WR= 23.6% EV=+0.028R
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: SUPPORT_BOUNCE
+============================================================
+  1h   | Forex     | No signals
+  1h   | Equities  | No signals
+  4h   | Forex     | No signals
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+============================================================
+STRATEGY: VWAP_DEVIATION
+============================================================
+  1h   | Forex     | No signals
+  1h   | Equities  | No signals
+  4h   | Forex     | No signals
+  4h   | Equities  | No signals
+  1d   | Forex     | No signals
+  1d   | Equities  | No signals
+
+
+======================================================================
+DEPLOY-THRESHOLD CANDIDATES (WR>=60%, EV>+0.10R, n>=30)
+======================================================================
+  No strategy passes all three thresholds.
+
+
+======================================================================
+TOP 3 COMBINATIONS BY EV
+======================================================================
+  MACD_CROSSOVER            | 4h   | Forex     | n=  34 | WR= 29.4% | EV=+0.147R
+  BB_RANGE                  | 4h   | Forex     | n= 380 | WR= 30.3% | EV=+0.071R
+  RSI_EXTREME               | 4h   | Forex     | n=  72 | WR= 23.6% | EV=+0.028R
+
+======================================================================
+Finished: 2026-12-13 07:12 UTC
+======================================================================

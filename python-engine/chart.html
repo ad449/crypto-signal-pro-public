@@ -120,6 +120,7 @@ html,body{height:100%;background:#0d1117;color:#e6edf3;font-family:-apple-system
     <button class="tb-btn active" id="z-sig"  onclick="zoom('sig',this)" title="Fit to SL→TP range">Signal</button>
     <button class="tb-btn"        id="z-all"  onclick="zoom('all',this)" title="All loaded candles">All</button>
     <div class="tb-sep"></div>
+    <button class="tb-btn" id="z-3d"  onclick="zoom('3d',this)">3D</button>
     <button class="tb-btn" id="z-1d"  onclick="zoom('1d',this)">1D</button>
     <button class="tb-btn" id="z-12h" onclick="zoom('12h',this)">12H</button>
     <button class="tb-btn" id="z-4h"  onclick="zoom('4h',this)">4H</button>
@@ -141,6 +142,9 @@ let currentSig   = null;
 let signals      = [];
 let liveTimer    = null;
 let autoZoom     = true;
+let userZoomed   = false;
+let _lastLoadedId = null;   // tracks which signal's candles are currently loaded
+let _zoomingProgrammatically = false;
 
 // ── Live streaming state ─────────────────────────────────────────────────────
 let ws           = null;   // Binance combined stream socket
@@ -181,7 +185,8 @@ function initChart() {
       borderColor:     '#21262d',
       timeVisible:     true,
       secondsVisible:  false,
-      barSpacing:      12,
+      barSpacing:      6,          // TradingView default — fits 2-3x more candles
+      minBarSpacing:   1,          // allow zooming out to 1px per candle
       fixLeftEdge:     false,
       fixRightEdge:    false,
       rightBarStaysOnScroll: true,
@@ -232,6 +237,12 @@ function initChart() {
 
   window.addEventListener('resize', () => {
     chart.applyOptions({ width: wrap.clientWidth, height: wrap.clientHeight });
+  });
+
+  // Detect manual zoom/scroll — stop auto-resetting view on refresh
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+    if (_zoomingProgrammatically) return;
+    userZoomed = true;
   });
 }
 
@@ -386,15 +397,28 @@ async function selectSignal(idx) {
     t.classList.toggle('active', i === idx);
   });
 
+  // If user clicks a different tab → reset zoom so new signal gets auto-fitted
+  const switchingSignal = !currentSig || signals[idx]?.pair !== currentSig?.pair;
+  if (switchingSignal) userZoomed = false;
+
   currentSig = signals[idx];
   if (!currentSig) return;
+
+  // Normalise snake_case ↔ camelCase — /performance returns snake_case,
+  // /signals returns camelCase; support both so drawLevels never gets 0/NaN
+  const _sig = currentSig;
+  if (!_sig.stopLoss   && _sig.stop_loss)   _sig.stopLoss   = _sig.stop_loss;
+  if (!_sig.takeProfit && _sig.take_profit) _sig.takeProfit = _sig.take_profit;
+  if (!_sig.riskReward && _sig.risk_reward) _sig.riskReward = _sig.risk_reward;
+  if (!_sig.trailActivate && _sig.trail_activate) _sig.trailActivate = _sig.trail_activate;
+  if (!_sig.trailDistance && _sig.trail_distance) _sig.trailDistance = _sig.trail_distance;
 
   const s      = currentSig;
   const isLong = s.type === 'LONG';
   const entry  = +s.entry;
-  const sl     = +(s.stop_loss  ?? s.stopLoss  ?? 0);
-  const tp     = +(s.take_profit ?? s.takeProfit ?? 0);
-  const rr     = +(s.risk_reward ?? s.riskReward ?? 0);
+  const sl     = +(s.stopLoss ?? 0);
+  const tp     = +(s.takeProfit ?? 0);
+  const rr     = +(s.riskReward ?? 0);
 
   // Info bar
   const ind = typeof s.indicators === 'string' ? JSON.parse(s.indicators) : (s.indicators || {});
@@ -412,7 +436,23 @@ async function selectSignal(idx) {
   document.getElementById('i-strat').textContent = strat;
 
   document.getElementById('loading').style.display = 'flex';
+  // Always load candles. If same signal and user has zoomed,
+  // save the current visible range and restore it after load.
+  const isSameAndZoomed = _lastLoadedId === s.id && userZoomed && allCandles.length > 0;
+  let savedRange = null;
+  if (isSameAndZoomed) {
+    try { savedRange = chart.timeScale().getVisibleRange(); } catch {}
+  }
+  _lastLoadedId = s.id;
   await loadCandles(s);
+  // Restore zoom after candle reload (prevents refresh from resetting view)
+  if (isSameAndZoomed && savedRange) {
+    try {
+      _zoomingProgrammatically = true;
+      chart.timeScale().setVisibleRange(savedRange);
+      _zoomingProgrammatically = false;
+    } catch {}
+  }
   document.getElementById('loading').style.display = 'none';
 
   clearInterval(liveTimer);
@@ -426,9 +466,8 @@ async function selectSignal(idx) {
 //  LOAD CANDLES
 // ─────────────────────────────────────────────────────────────────────────────
 async function loadCandles(s) {
-  // Load enough candles to show SL candle → well past TP
-  // 10 candles before entry + enough room beyond TP
-  const tfLimits = { '5m':288, '15m':200, '30m':150, '1h':120, '4h':80, '6h':60 };
+  // Load enough candles — load maximum available, show signal context in view
+  const tfLimits = { '5m':500, '15m':400, '30m':300, '1h':300, '4h':200, '6h':150 };
   const limit    = tfLimits[s.timeframe] || 120;
 
   try {
@@ -451,9 +490,12 @@ async function loadCandles(s) {
       color: +c.close >= +c.open ? '#26a69a28' : '#ef535028',
     })));
 
-    drawLevels(s);
-    zoomToSignal(s);
-  } catch(e) { console.error('candles:', e); }
+  } catch(e) { console.error('candles load error:', e); return; }
+
+  // drawLevels and zoom run OUTSIDE the candle try/catch
+  // so candle data always shows even if overlay drawing throws
+  try { drawLevels(s); } catch(e) { console.error('drawLevels error:', e); }
+  try { zoomToSignal(s); } catch(e) { console.error('zoom error:', e); }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -465,9 +507,9 @@ function drawLevels(s) {
 
   const isLong = s.type === 'LONG';
   const entry  = +s.entry;
-  const sl     = +(s.stop_loss  ?? s.stopLoss  ?? 0);
-  const tp     = +(s.take_profit ?? s.takeProfit ?? 0);
-  const rr     = +(s.risk_reward ?? s.riskReward ?? 0);
+  const sl     = +(s.stopLoss ?? s.stop_loss ?? 0);
+  const tp     = +(s.takeProfit ?? s.take_profit ?? 0);
+  const rr     = +(s.riskReward ?? s.risk_reward ?? 0);
   const slDist = Math.abs(entry - sl);
 
   // ── Parse indicators ────────────────────────────────────────────────────────
@@ -696,8 +738,8 @@ function drawStrategyBadge(s, ind, strat) {
 
   // Vol Spike
   if (strat === 'VOLUME_SPIKE_PUMP') {
-    if (ind.vol_mult)  lines.push(`<span style="color:#484f58">Volume:</span> <span style="color:#3fb950">${(+ind.vol_mult).toFixed(0)}× avg</span>`);
-    if (ind.body_pct)  lines.push(`<span style="color:#484f58">Body:</span> ${(+ind.body_pct).toFixed(1)}%`);
+    if (ind.vol_mult) lines.push(`<span style="color:#484f58">Volume:</span> <span style="color:#3fb950">${(+ind.vol_mult).toFixed(0)}× avg</span>`);
+    if (ind.body_pct) lines.push(`<span style="color:#484f58">Body:</span> ${(+ind.body_pct).toFixed(1)}%`);
   }
 
   // Peak Reversal
@@ -728,10 +770,13 @@ function drawStrategyBadge(s, ind, strat) {
 function zoomToSignal(s) {
   if (!allCandles.length) return;
 
+  // If user has manually zoomed/scrolled, don't override their view
+  if (userZoomed) return;
+
   const isLong   = s.type === 'LONG';
   const entry    = +s.entry;
-  const sl       = +(s.stop_loss ?? s.stopLoss ?? 0);
-  const tp       = +(s.take_profit ?? s.takeProfit ?? 0);
+  const sl       = +(s.stopLoss ?? s.stop_loss ?? 0);
+  const tp       = +(s.takeProfit ?? s.take_profit ?? 0);
   const slDist   = Math.abs(entry - sl);
   const sigTime  = s.candle_time || Math.floor(s.timestamp / 1000);
   const tfSecs   = { '5m':300, '15m':900, '30m':1800, '1h':3600, '4h':14400, '6h':21600 }[s.timeframe] || 3600;
@@ -740,8 +785,8 @@ function zoomToSignal(s) {
   let entryIdx = allCandles.findIndex(c => c.time >= sigTime);
   if (entryIdx < 0) entryIdx = allCandles.length - 1;
 
-  // Start: 3 candles BEFORE the entry candle — give just enough context
-  const startIdx = Math.max(0, entryIdx - 3);
+  // Start: 30 candles BEFORE entry — TradingView-style context (was 3)
+  const startIdx = Math.max(0, entryIdx - 30);
 
   // End: whichever comes first — TP hit candle OR last candle
   // Also add 5 candles of breathing room past the resolution
@@ -759,15 +804,17 @@ function zoomToSignal(s) {
     }
   }
 
-  // If still open, show 20 candles after entry
-  if (endIdx === allCandles.length - 1 && allCandles.length - 1 - entryIdx < 20) {
-    endIdx = Math.min(allCandles.length - 1, entryIdx + 20);
+  // If still open, show 40 candles after entry (more runway visible)
+  if (endIdx === allCandles.length - 1 && allCandles.length - 1 - entryIdx < 40) {
+    endIdx = Math.min(allCandles.length - 1, entryIdx + 40);
   }
 
+  _zoomingProgrammatically = true;
   chart.timeScale().setVisibleRange({
     from: allCandles[startIdx].time,
     to:   allCandles[endIdx].time,
   });
+  _zoomingProgrammatically = false;
 
   // Auto-fit price scale to SL→TP range with padding
   if (sl && tp) {
@@ -789,8 +836,8 @@ async function updateLivePrice() {
   if (!currentSig || livePrice) return;   // WS owns updates when connected
   const s      = currentSig;
   const entry  = +s.entry;
-  const sl     = +(s.stop_loss  ?? 0);
-  const tp     = +(s.take_profit ?? 0);
+  const sl     = +(s.stopLoss ?? s.stop_loss ?? 0);
+  const tp     = +(s.takeProfit ?? s.take_profit ?? 0);
   const slDist = Math.abs(entry - sl);
   const isLong = s.type === 'LONG';
 
@@ -836,22 +883,26 @@ function zoom(range, btn) {
   if (!allCandles.length) return;
 
   if (range === 'sig' && currentSig) {
-    // Reset autoscale then zoom to signal
+    // User explicitly asked for signal zoom → reset the userZoomed flag
+    userZoomed = false;
     candleSeries.applyOptions({ autoscaleInfoProvider: undefined });
     zoomToSignal(currentSig);
     return;
   }
 
-  // Reset autoscale for manual ranges
+  // Any manual zoom button click = user is in control
+  _zoomingProgrammatically = true;
   candleSeries.applyOptions({ autoscaleInfoProvider: undefined });
 
   if (range === 'all') {
     chart.timeScale().fitContent();
+    _zoomingProgrammatically = false;
     return;
   }
-  const secs = { '1d':86400, '12h':43200, '4h':14400 }[range];
+  const secs = { '3d':259200, '1d':86400, '12h':43200, '4h':14400 }[range];
   const now  = allCandles[allCandles.length - 1].time;
   if (secs) chart.timeScale().setVisibleRange({ from: now - secs, to: now + 1800 });
+  _zoomingProgrammatically = false;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

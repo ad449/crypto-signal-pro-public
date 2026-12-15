@@ -1,0 +1,95 @@
+======================================================================
+FOREX & EQUITIES STRATEGY BACKTEST — Crypto Signal Pro Engine
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:427: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  log(f"Started: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
+Started: 2026-12-13 07:25 UTC
+======================================================================
+
+--- EURUSD=X [1h] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+$EURUSD=X: possibly delisted; no price data found  (1h 2024-12-14 -> 2026-12-13)
+
+1 Failed download:
+['EURUSD=X']: possibly delisted; no price data found  (1h 2024-12-14 -> 2026-12-13)
+  [SKIP] No usable data
+
+--- EURUSD=X [4h] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+$EURUSD=X: possibly delisted; no price data found  (1h 2024-12-14 -> 2026-12-13)
+
+1 Failed download:
+['EURUSD=X']: possibly delisted; no price data found  (1h 2024-12-14 -> 2026-12-13)
+  [SKIP] No usable data
+
+--- EURUSD=X [1d] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+$EURUSD=X: possibly delisted; no price data found  (1d 2024-12-13 -> 2026-12-13)
+
+1 Failed download:
+['EURUSD=X']: possibly delisted; no price data found  (1d 2024-12-13 -> 2026-12-13)
+  [SKIP] No usable data
+
+--- GBPUSD=X [1h] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+Failed to get ticker 'GBPUSD=X' reason: Failed to perform, curl: (28) Resolving timed out after 10000 milliseconds. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+
+1 Failed download:
+['GBPUSD=X']: DNSError('Failed to perform, curl: (6) Could not resolve host: query2.finance.yahoo.com (Timeout while contacting DNS servers). See https://curl.se/libcurl/c/libcurl-errors.html first for more details.')
+  [SKIP] No usable data
+
+--- GBPUSD=X [4h] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+Failed to get ticker 'GBPUSD=X' reason: Failed to perform, curl: (28) Resolving timed out after 10000 milliseconds. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+
+1 Failed download:
+['GBPUSD=X']: DNSError('Failed to perform, curl: (6) Could not resolve host: query2.finance.yahoo.com (Timeout while contacting DNS servers). See https://curl.se/libcurl/c/libcurl-errors.html first for more details.')
+  [SKIP] No usable data
+
+--- GBPUSD=X [1d] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+Failed to get ticker 'GBPUSD=X' reason: Failed to perform, curl: (28) Resolving timed out after 10000 milliseconds. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+$GBPUSD=X: possibly delisted; no timezone found
+
+1 Failed download:
+['GBPUSD=X']: possibly delisted; no timezone found
+  [SKIP] No usable data
+
+--- USDJPY=X [1h] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+Failed to get ticker 'USDJPY=X' reason: Failed to perform, curl: (28) Resolving timed out after 10000 milliseconds. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+$USDJPY=X: possibly delisted; no timezone found
+
+1 Failed download:
+['USDJPY=X']: possibly delisted; no timezone found
+  [SKIP] No usable data
+
+--- USDJPY=X [4h] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()
+Cookie/crumb fetch failed (DNSError), continuing without crumb
+Failed to get ticker 'USDJPY=X' reason: Failed to perform, curl: (28) Resolving timed out after 10001 milliseconds. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.
+$USDJPY=X: possibly delisted; no timezone found
+
+1 Failed download:
+['USDJPY=X']: possibly delisted; no timezone found
+  [SKIP] No usable data
+
+--- USDJPY=X [1d] (Forex) ---
+/media/adveeha/ad2/extention/python-engine/backtest_forex_equities.py:55: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  end = datetime.utcnow()

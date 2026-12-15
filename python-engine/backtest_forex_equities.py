@@ -427,10 +427,13 @@ def run():
     log(f"Started: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
     log("=" * 70)
 
-    # results[strategy][timeframe][asset_class] = list of R values
+    # results[strategy][timeframe][asset_class] = list of R values (1:2 RR)
     agg = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    # 1:1.5 RR parallel aggregation
+    agg15 = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     # per-instrument: results[strategy][timeframe][ticker] = list of R values
     per_inst = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    per_inst15 = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
 
     all_tickers = [("Forex", t) for t in FOREX_PAIRS] + [("Equities", t) for t in EQUITY_INSTRUMENTS]
 
@@ -455,11 +458,14 @@ def run():
                     sigs = strat_fn(df, ind)
                     if not sigs:
                         continue
-                    r_vals = simulate(sigs, ind)
+                    r_vals = simulate(sigs, ind, rr_tp=2.0)
+                    r_vals15 = simulate(sigs, ind, rr_tp=1.5)
                     if not r_vals:
                         continue
                     agg[strat_name][tf][asset_class].extend(r_vals)
+                    agg15[strat_name][tf][asset_class].extend(r_vals15)
                     per_inst[strat_name][tf][ticker].extend(r_vals)
+                    per_inst15[strat_name][tf][ticker].extend(r_vals15)
                 except Exception as exc:
                     log(f"  [WARN] {strat_name}: {exc}")
                     traceback.print_exc(file=sys.stdout)
@@ -481,6 +487,8 @@ def run():
             for ac in ["Forex", "Equities"]:
                 r_vals = agg[strat_name][tf][ac]
                 m = calc_metrics(r_vals)
+                r_vals15 = agg15[strat_name][tf][ac]
+                m15 = calc_metrics(r_vals15)
                 if m["n"] == 0:
                     log(f"  {tf:4s} | {ac:9s} | No signals")
                     continue
@@ -490,17 +498,23 @@ def run():
                     m["ev"] >= DEPLOY_EV and
                     m["n"] >= DEPLOY_N
                 )
-                deploy_str = " *** DEPLOY ***" if deploy else ""
+                deploy15 = (
+                    m15["wr"] >= DEPLOY_WR and
+                    m15["ev"] >= DEPLOY_EV and
+                    m15["n"] >= DEPLOY_N
+                )
+                deploy_str = " *** DEPLOY ***" if (deploy or deploy15) else ""
 
                 log(
                     f"  {tf:4s} | {ac:9s} | "
                     f"n={m['n']:4d} | WR={m['wr']*100:5.1f}% | "
                     f"AvgWin={m['avg_win']:+.2f}R | AvgLoss={m['avg_loss']:+.2f}R | "
-                    f"EV={m['ev']:+.3f}R | Timeout={m['timeout_pct']*100:4.1f}%"
+                    f"EV(1:2)={m['ev']:+.3f}R | EV(1:1.5)={m15['ev']:+.3f}R | "
+                    f"Timeout={m['timeout_pct']*100:4.1f}%"
                     f"{deploy_str}"
                 )
 
-                if deploy:
+                if deploy or deploy15:
                     deploy_candidates.append({
                         "strategy": strat_name,
                         "timeframe": tf,
@@ -508,7 +522,9 @@ def run():
                         "n": m["n"],
                         "wr": m["wr"],
                         "ev": m["ev"],
+                        "ev15": m15["ev"],
                         "timeout_pct": m["timeout_pct"],
+                        "rr": "1:2" if deploy else "1:1.5",
                     })
 
                 # Top 3 instruments by WR (n >= 10)
@@ -518,13 +534,14 @@ def run():
                     if ac_check != ac:
                         continue
                     im = calc_metrics(rv)
+                    im15 = calc_metrics(per_inst15[strat_name][tf].get(ticker, []))
                     if im["n"] >= 10:
-                        inst_metrics.append((ticker, im))
+                        inst_metrics.append((ticker, im, im15))
                 inst_metrics.sort(key=lambda x: x[1]["wr"], reverse=True)
-                for ticker, im in inst_metrics[:3]:
+                for ticker, im, im15 in inst_metrics[:3]:
                     log(
                         f"      -> {ticker:12s} n={im['n']:3d} WR={im['wr']*100:5.1f}% "
-                        f"EV={im['ev']:+.3f}R"
+                        f"EV(1:2)={im['ev']:+.3f}R EV(1:1.5)={im15['ev']:+.3f}R"
                     )
 
     # -------------------------------------------------------------------
@@ -537,7 +554,8 @@ def run():
         for dc in sorted(deploy_candidates, key=lambda x: x["ev"], reverse=True):
             log(
                 f"  DEPLOY: {dc['strategy']:25s} | {dc['timeframe']:4s} | {dc['asset_class']:9s} | "
-                f"n={dc['n']:4d} | WR={dc['wr']*100:5.1f}% | EV={dc['ev']:+.3f}R"
+                f"n={dc['n']:4d} | WR={dc['wr']*100:5.1f}% | EV(1:2)={dc['ev']:+.3f}R | "
+                f"EV(1:1.5)={dc['ev15']:+.3f}R | best_rr={dc['rr']}"
             )
     else:
         log("  No strategy passes all three thresholds.")
@@ -552,15 +570,18 @@ def run():
             for ac in ["Forex", "Equities"]:
                 r_vals = agg[strat_name][tf][ac]
                 m = calc_metrics(r_vals)
+                m15 = calc_metrics(agg15[strat_name][tf][ac])
                 if m["n"] >= 10:
-                    all_combos.append((strat_name, tf, ac, m))
+                    all_combos.append((strat_name, tf, ac, m, m15))
     all_combos.sort(key=lambda x: x[3]["ev"], reverse=True)
-    for strat_name, tf, ac, m in all_combos[:3]:
+    for strat_name, tf, ac, m, m15 in all_combos[:3]:
         deploy = (m["wr"] >= DEPLOY_WR and m["ev"] >= DEPLOY_EV and m["n"] >= DEPLOY_N)
+        deploy15 = (m15["wr"] >= DEPLOY_WR and m15["ev"] >= DEPLOY_EV and m15["n"] >= DEPLOY_N)
         log(
             f"  {strat_name:25s} | {tf:4s} | {ac:9s} | "
-            f"n={m['n']:4d} | WR={m['wr']*100:5.1f}% | EV={m['ev']:+.3f}R"
-            + (" *** DEPLOY ***" if deploy else "")
+            f"n={m['n']:4d} | WR={m['wr']*100:5.1f}% | "
+            f"EV(1:2)={m['ev']:+.3f}R | EV(1:1.5)={m15['ev']:+.3f}R"
+            + (" *** DEPLOY ***" if (deploy or deploy15) else "")
         )
 
     log("\n" + "=" * 70)

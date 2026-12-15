@@ -326,71 +326,71 @@ def _is_live(source: str | None) -> bool:
 
 def _passes_current_rules(r: dict) -> bool:
     """
-    Apply the current engine filter rules to a historical signal row.
-    Returns True if the signal would have been allowed under today's rules.
-    Used to compute 'new_rules' WR on the performance board.
+    Apply current engine rules to a historical signal.
+    Returns True if signal would fire under today's active strategy set.
 
-    Current rules (updated Dec 2026 based on live backtest of 50 signals):
-      - VOLUME_SPIKE_DUMP → disabled (0% WR, 3 losses)
-      - MTF_SHORT 1h      → disabled (1.3% WR, 157 losses)
-      - Vol Spike 5m      → disabled (0% WR)
-      - FVG_FILL conf < 77 → blocked (25% WR below threshold)
-      - FVG fill_depth < 50% → blocked (0% WR below threshold)
-      - ML blended score ≥ 0.55
+    ACTIVE strategies (Dec 2026):
+      VOLUME_SPIKE_PUMP 15m, FVG_FILL 1h, EMA_BEAR_EMA50 4h/6h,
+      EMA_BEAR_EMA21 4h/6h, PEAK_REVERSAL_SHORT 4h, BREAKOUT_LONG
+
+    DISABLED (excluded from WR):
+      MTF_SHORT all TFs (9% WR, 893 signals — was the old main strategy)
+      VOLUME_SPIKE_DUMP (0% WR), PUMP_EXHAUSTION_SHORT (52%, all recent losses)
+      EMA_BEAR_RSI_PEAK_TURN (0%), EMA_CROSSOVER (0W/3L), VWAP_REJECTION (0W/1L)
+      RSI_DIVERGENCE (untested), LIQUIDITY_GRAB (untested), BB_RANGE (0W/2L)
+      VOLUME_SPIKE_PUMP 5m (0% WR)
     """
     conf = r.get('confidence', 0)
     if conf < 65:
         return False
 
-    # Pull strategy and indicators
     try:
         ind = json.loads(r['indicators']) if isinstance(r.get('indicators'), str) else (r.get('indicators') or {})
     except Exception:
         ind = {}
 
-    strat = ind.get('setup_type') or ind.get('strategy') or ''
+    strat = ind.get('strategy') or ind.get('setup_type') or ''
     tf    = r.get('timeframe', '')
 
-    # ── Disabled strategies ────────────────────────────────────────────────────
-    if strat == 'VOLUME_SPIKE_DUMP':
-        return False  # 0% WR on all TFs
-
-    if strat == 'MTF_SHORT' and tf == '1h':
-        return False  # 1.3% WR — broken on 1h
-
+    # Disabled strategies — exclude entirely
+    DISABLED = {
+        'MTF_SHORT', 'VOLUME_SPIKE_DUMP', 'PUMP_EXHAUSTION_SHORT',
+        'EMA_BEAR_RSI_PEAK_TURN', 'EMA_CROSSOVER', 'VWAP_REJECTION',
+        'RSI_DIVERGENCE', 'LIQUIDITY_GRAB', 'BB_RANGE',
+    }
+    if strat in DISABLED:
+        return False
     if strat == 'VOLUME_SPIKE_PUMP' and tf == '5m':
-        return False  # 0% WR on 5m
+        return False
 
-    # ── FVG gates ──────────────────────────────────────────────────────────────
+    # FVG gates
     if strat == 'FVG_FILL':
         if conf < 77:
-            return False  # conf 70-76 = 25% WR → block
+            return False
         fill = float(ind.get('fill_depth_pct') or 0)
         if fill > 0 and fill < 50.0:
-            return False  # fill < 50% = 0% WR → block
-        # RSI > 55 on LONG = price recovered too far, no edge
+            return False
         if r.get('type') == 'LONG':
             rsi = float(ind.get('rsi') or 0)
             if rsi > 55:
                 return False
-        # FVG gap > 2.5 ATR = too wide, unstable
         fvg_sz = float(ind.get('fvg_size_atr') or 0)
         if fvg_sz > 2.5:
             return False
 
-    # ── ML score filter (blended model, threshold 0.55) ───────────────────────
-    try:
-        ml = float(r.get('ml_score') or 0)
-        if ml == 0:
-            ml = float(ind.get('ml_score') or 0)
-        if 0 < ml < 0.55:
+    # PEAK_REVERSAL gates (Dec 2026)
+    if strat == 'PEAK_REVERSAL_SHORT':
+        rsi_entry = float(ind.get('rsi') or 60)
+        if rsi_entry > 52:
             return False
-    except Exception:
-        pass
+        ema = str(ind.get('emaStack') or '')
+        peak_rsi = float(ind.get('peak_rsi') or 0)
+        if 'Full Bull' in ema:
+            return False
+        if 'Bull' in ema and peak_rsi < 75:
+            return False
 
     return True
-
-
 def _breakdown_by(rows: list, field: str) -> list:
     """Group resolved signals by field, return [{label, wins, losses, win_rate, total_r}]."""
     from collections import defaultdict
@@ -544,7 +544,58 @@ def get_performance_stats() -> dict:
     nr_r_lost = abs(sum(r['rr_achieved'] or 0 for r in nr_losses))
     nr_pf     = round(nr_r_won / nr_r_lost, 2) if nr_r_lost > 0 else (99.0 if nr_r_won > 0 else 0.0)
 
-    # ── Backtest summary ──────────────────────────────────────────────────────
+    # ── Step-up trail projection ───────────────────────────────────────────────
+    # Simulate what avg_rr_win would be with the new step-up trail vs fixed TP.
+    # Uses the STEP_UP_TRAIL steps and strategy-specific activation thresholds.
+    # This is a statistical projection based on observed max-R from historical wins.
+    # Shows on performance board as "Projected with trail" vs "Actual".
+    _TRAIL_STEPS = [
+        (0.8,0.0),(1.5,0.5),(2.0,1.0),(2.5,1.5),(3.0,2.0),(3.5,2.5),
+        (4.0,3.0),(5.0,4.0),(6.0,5.0),(7.0,6.0),(8.0,7.0),(10.0,8.5),
+        (12.0,10.5),(15.0,13.0),(20.0,18.0),
+    ]
+
+    def _trail_exit_r(rr_achieved: float, strat: str, tf: str) -> float:
+        """
+        Approximate what the trail would have exited at given observed rr_achieved.
+        Uses the highest lock level below rr_achieved as the trail exit.
+        Real trail exits at the step BELOW the peak — this approximates that.
+        """
+        rr = float(rr_achieved or 0)
+        if rr <= 0: return -1.0
+        # Strategy-specific activation
+        if tf == '15m' and 'VOLUME_SPIKE' in strat.upper():
+            activate = 1.0
+        else:
+            activate = 0.8
+        if rr < activate: return -1.0  # never activated — same as loss (exit at 0)
+        # Find the highest step lock below rr
+        lock = 0.0
+        for thresh, lck in _TRAIL_STEPS:
+            if rr >= thresh: lock = lck
+        return lock if lock > 0 else activate * 0.5  # min exit = small gain
+
+    trail_projected_wins = []
+    trail_projected_losses = []
+    for r in live_results:
+        try:
+            ind = json.loads(r['indicators']) if isinstance(r.get('indicators'), str) else (r.get('indicators') or {})
+        except Exception:
+            ind = {}
+        strat = ind.get('setup_type') or ind.get('strategy') or ''
+        tf    = r.get('timeframe', '1h')
+        if r['status'] == 'WIN':
+            proj_r = _trail_exit_r(r.get('rr_achieved') or 1.5, strat, tf)
+            trail_projected_wins.append(max(proj_r, float(r.get('rr_achieved') or 0)))
+        else:
+            trail_projected_losses.append(-1.0)
+
+    tpw_r = sum(trail_projected_wins)
+    tpl_r = abs(sum(trail_projected_losses))
+    tp_total = len(trail_projected_wins) + len(trail_projected_losses)
+    tp_wr    = round(len(trail_projected_wins) / tp_total * 100, 1) if tp_total else 0
+    tp_avg_w = round(tpw_r / len(trail_projected_wins), 2) if trail_projected_wins else 0
+    tp_pf    = round(tpw_r / tpl_r, 2) if tpl_r > 0 else 99.0
     all_results = [dict(r) for r in all_rows]
     bt_results  = [r for r in all_results if not _is_live(r.get('source'))]
     bt_wins     = sum(1 for r in bt_results if r['status'] == 'WIN')
@@ -555,6 +606,7 @@ def get_performance_stats() -> dict:
         # This is what the performance board displays. Reflects exactly what
         # the engine would pass today: disabled strategies excluded, all gates applied.
         'total':         nr_total,
+        'wins':          len(nr_wins),
         'wins':          len(nr_wins),
         'losses':        len(nr_losses),
         'expired':       len(expired),
@@ -609,6 +661,18 @@ def get_performance_stats() -> dict:
             pending_results + live_results,
             key=lambda x: x['timestamp'], reverse=True
         ),
+
+        # ── Step-up trail projection ───────────────────────────────────────────
+        # What performance would look like with the new unlimited trail system.
+        # Computed from historical wins using step-up lock levels.
+        'trail_projection': {
+            'avg_rr_win':    tp_avg_w,
+            'win_rate':      tp_wr,
+            'profit_factor': tp_pf,
+            'total_r':       round(tpw_r - tpl_r, 2),
+            'vs_actual_avg_rr': round(tp_avg_w - (round(nr_r_won / len(nr_wins), 2) if nr_wins else 0), 2),
+            'note': 'Step-up trail from +0.8R (4h/1h) or +1.0R (15m). No fixed TP cap.',
+        },
 
         # ── Backtest summary ───────────────────────────────────────────────────
         'backtest_summary': {

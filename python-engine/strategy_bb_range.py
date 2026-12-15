@@ -300,6 +300,11 @@ def compute_bb_range_signals(
     tp_dist = abs(tp - cur_close)
     rr      = round(tp_dist / sl_dist, 2) if sl_dist > 0 else 0.0
 
+    # Minimum R:R gate — midline must be at least 1.0× the SL distance away
+    # Prevents signals where TP is too close to entry (like HBARUSDT 0.98 R:R)
+    if rr < 1.0:
+        return []
+
     # trailing: activates at TP, distance = 0.5 × SL distance
     trail_act  = tp
     trail_gap  = 0.5 * sl_dist

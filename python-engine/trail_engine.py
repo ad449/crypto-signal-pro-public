@@ -29,14 +29,21 @@ from typing import Optional
 # (profit_R_threshold, new_SL_at_R)
 # When price reaches profit_R_threshold, move SL to lock in new_SL_at_R
 STEP_UP_TRAIL = [
-    (0.8,  0.0),   # +0.8R hit → move SL to breakeven (0R)
-    (1.5,  0.5),   # +1.5R hit → move SL to +0.5R
+    (0.8,  0.0),   # +0.8R hit → move SL to breakeven (0R)      — never lose
+    (1.5,  0.5),   # +1.5R hit → move SL to +0.5R               — lock half TP
     (2.0,  1.0),   # +2.0R hit → move SL to +1.0R
     (2.5,  1.5),   # +2.5R hit → move SL to +1.5R
     (3.0,  2.0),   # +3.0R hit → move SL to +2.0R
     (3.5,  2.5),   # +3.5R hit → move SL to +2.5R
     (4.0,  3.0),   # +4.0R hit → move SL to +3.0R
     (5.0,  4.0),   # +5.0R hit → move SL to +4.0R
+    (6.0,  5.0),   # +6.0R hit → move SL to +5.0R
+    (7.0,  6.0),   # +7.0R hit → move SL to +6.0R
+    (8.0,  7.0),   # +8.0R hit → move SL to +7.0R
+    (10.0, 8.5),   # +10R hit  → move SL to +8.5R
+    (12.0,10.5),   # +12R hit  → move SL to +10.5R
+    (15.0,13.0),   # +15R hit  → move SL to +13.0R
+    (20.0,18.0),   # +20R hit  → move SL to +18.0R   (WOOUSDT territory)
 ]
 
 # ── ATR-based dynamic gap (for non-step approaches) ───────────────────────────

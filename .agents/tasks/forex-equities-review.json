@@ -1,0 +1,17 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "blocker",
+      "title": "1:1.5 RR simulation never executed or reported",
+      "file": "python-engine/backtest_forex_equities.py",
+      "location": "simulate() parameter rr_tp (default 2.0); main loop ~line 332 (single call: simulate(sigs, ind))",
+      "evidence": "simulate() accepts rr_tp but the main loop calls it only once with the default rr_tp=2.0. No second call with rr_tp=1.5 exists anywhere in the script. The run log and forex-equities-backtest.md contain no 1:1.5 RR figures.",
+      "required_behavior": "Task spec: 'RR 1:2 and 1:1.5 (for timeout-heavy) are both computed.' Both RR scenarios must be simulated and reported.",
+      "consequence": "The 1:1.5 RR results are entirely absent. For timeout-heavy combinations (e.g. RESISTANCE_REJECT 4h timeout=42.2%, RSI_EXTREME 4h timeout=31.9%), the alternative EV and deploy-threshold check at 1:1.5 RR were never performed and are missing from the report.",
+      "correction": "In the main loop, after r_vals = simulate(sigs, ind), add r_vals_15 = simulate(sigs, ind, rr_tp=1.5) and compute calc_metrics(r_vals_15). Log and report both RR metrics side-by-side. Add a '1:1.5 RR EV' column to the results table and top-3 table."
+    }
+  ],
+  "reviewDoc": "/media/adveeha/ad2/extention/.agents/tasks/forex-equities-review.md"
+}

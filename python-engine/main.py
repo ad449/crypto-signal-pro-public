@@ -887,10 +887,10 @@ def get_config():
             "RSI_CONFLUENCE":       {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 75.0, "note": ""},
             "EMA_BULL_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 50.0, "note": "monitoring"},
             "BB_RANGE":             {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 69.0, "note": "ADX<22 squeeze + band-touch reversion"},
-            "VWAP_REJECTION":       {"active": True,  "timeframes": ["1h","4h"],   "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
-            "RSI_DIVERGENCE":       {"active": True,  "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
-            "EMA_CROSSOVER":        {"active": True,  "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
-            "LIQUIDITY_GRAB":       {"active": True,  "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "new — no ML filter, accumulating data"},
+            "VWAP_REJECTION":       {"active": False, "timeframes": ["1h","4h"],   "min_conf": 65,  "wr": 0.0,  "note": "DISABLED — 0W/1L live, needs backtest before re-enable"},
+            "RSI_DIVERGENCE":       {"active": False, "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "DISABLED — untested, no live data yet"},
+            "EMA_CROSSOVER":        {"active": False, "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "DISABLED — 0W/3L live, fires late in trends"},
+            "LIQUIDITY_GRAB":       {"active": False, "timeframes": ["4h"],        "min_conf": 65,  "wr": 0.0,  "note": "DISABLED — untested, no live data yet"},
             "MTF_SHORT":            {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 1.3,  "note": "DISABLED — 1.3% WR on 1h, 157 losses"},
             "PUMP_EXHAUSTION_SHORT":{"active": False, "timeframes": [],            "min_conf": 0,   "wr": 52.0, "note": "DISABLED — 27L/29W barely 52%, all recent are losses"},
             "VOLUME_SPIKE_DUMP":    {"active": False, "timeframes": [],            "min_conf": 0,   "wr": 0.0,  "note": "DISABLED — 0% WR, 3 losses"},
@@ -2359,6 +2359,14 @@ async def run_analysis(pair: str, tf: str):
                 bb_sigs = compute_bb_range_signals(candles, pair, tf, btc_4h_change_pct=btc_4h_chg)
                 for bs in bb_sigs:
                     if bs.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    # BTC trend gate: block BB_RANGE LONGs when BTC is falling hard
+                    # (range trade thesis breaks down in strong directional moves)
+                    if bs.get('type') == 'LONG' and btc_4h_chg < -1.0:
+                        log.debug(f"[BB RANGE SKIP] {pair} LONG blocked — BTC 4h={btc_4h_chg:.1f}% (falling)")
+                        continue
+                    if bs.get('type') == 'SHORT' and btc_4h_chg > 1.0:
+                        log.debug(f"[BB RANGE SKIP] {pair} SHORT blocked — BTC 4h={btc_4h_chg:.1f}% (rising)")
+                        continue
                     # Dedup: once per 4h window per pair
                     bb_key = f"bb_{pair}_{tf}_{bs['candleTime'] // 14400}"
                     if bb_key in last_signal: continue
@@ -2683,8 +2691,8 @@ async def run_analysis(pair: str, tf: str):
             except Exception as ebk:
                 log.debug(f"Breakout long 1h error {pair} {tf}: {ebk}")
 
-        # ── VWAP Rejection (1h and 4h) — mean reversion at VWAP ─────────────
-        if tf in ('1h', '4h'):
+        # ── VWAP Rejection — DISABLED: untested live, 0W/1L, needs proper backtest
+        if False and tf in ('1h', '4h'):
             try:
                 vwap_sigs = compute_vwap_rejection_signals(
                     candles, pair, tf, btc_trend_cache=_btc_trend_cache
@@ -2712,8 +2720,8 @@ async def run_analysis(pair: str, tf: str):
             except Exception as evwap:
                 log.debug(f"VWAP rejection error {pair} {tf}: {evwap}")
 
-        # ── RSI Divergence (4h) — momentum divergence reversal ───────────────
-        if tf == '4h':
+        # ── RSI Divergence — DISABLED: untested live, needs proper backtest
+        if False and tf == '4h':
             try:
                 div_sigs = compute_rsi_divergence_signals(
                     candles, pair, tf, btc_trend_cache=_btc_trend_cache
@@ -2740,8 +2748,8 @@ async def run_analysis(pair: str, tf: str):
             except Exception as ediv:
                 log.debug(f"RSI divergence error {pair} {tf}: {ediv}")
 
-        # ── EMA Crossover (4h) — EMA9/21 cross with EMA50 filter ────────────
-        if tf == '4h':
+        # ── EMA Crossover — DISABLED: 0W/3L live, fires late in trends, needs rework
+        if False and tf == '4h':
             try:
                 xo_sigs = compute_ema_crossover_signals(
                     candles, pair, tf, btc_trend_cache=_btc_trend_cache
@@ -2769,8 +2777,8 @@ async def run_analysis(pair: str, tf: str):
             except Exception as exo:
                 log.debug(f"EMA crossover error {pair} {tf}: {exo}")
 
-        # ── Liquidity Grab (4h) — stop hunt / wick sweep reversal ───────────
-        if tf == '4h':
+        # ── Liquidity Grab — DISABLED: untested live, needs proper backtest
+        if False and tf == '4h':
             try:
                 liq_sigs = compute_liquidity_grab_signals(
                     candles, pair, tf, btc_trend_cache=_btc_trend_cache

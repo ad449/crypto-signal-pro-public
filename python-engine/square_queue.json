@@ -1,0 +1,42 @@
+[
+  {
+    "id": "4e2f7036",
+    "pair": "BANKUSDT",
+    "type": "SHORT",
+    "timeframe": "1h",
+    "text": "$BANKUSDT \ud83d\udd34 SHORT Signal  |  \ud83e\udd47 GOLDEN  |  1h\n\n\ud83d\udccc Strategy: VWAP_REJECTION strategy\n\n\u26a1 Trade Setup:\n   Entry:  $0.01110\n   SL:     $0.01137  (\u22122.45%)\n   TP:     $0.01056  (+4.90%)\n   R:R     1:2.00\n\n\n\ud83e\udd16 AI Signal Engine:\n   Confidence:  93%\n   ML Score:    0.334  (MODERATE)\n   Win Rate:    87%+ on this setup (live tracked)\n   Timeframe:   1h Binance Futures\n\n\u26a0\ufe0f This is NOT financial advice. Always use a stop loss.\n   Risk only what you can afford to lose.\n\n\ud83d\udcca Full performance history: https://crypto-trading-signals-eta.vercel.app\n\ud83d\udd17 Trade on Binance: https://www.binance.com/referral/earn-together/refertoearn2000575816?ref=EARNTOGETHER\n\n#CryptoSignals #BinanceFutures #CryptoTrading #BANK #BANKUSDT #FuturesTrading #AITrading #CryptoPakistan #ADVeeha\n\n\u2014 15 Dec 2026  11:46 PKT",
+    "queued_at": 1797317214,
+    "posted": false,
+    "ts_pkt": "15 Dec 11:46 PKT"
+  },
+  {
+    "id": "6edb36dd",
+    "pair": "HEMIUSDT",
+    "type": "SHORT",
+    "timeframe": "4h",
+    "text": "$HEMIUSDT \ud83d\udd34 SHORT Signal  |  \ud83e\udd48 SILVER  |  4h\n\n\ud83d\udccc Strategy: EMA_CROSSOVER strategy\n\n\u26a1 Trade Setup:\n   Entry:  $0.0021100\n   SL:     $0.0024546  (\u221216.33%)\n   TP:     $0.0014207  (+32.67%)\n   R:R     1:2.00\n\n\n\ud83e\udd16 AI Signal Engine:\n   Confidence:  79%\n   ML Score:    0.380  (MODERATE)\n   Win Rate:    87%+ on this setup (live tracked)\n   Timeframe:   4h Binance Futures\n\n\u26a0\ufe0f This is NOT financial advice. Always use a stop loss.\n   Risk only what you can afford to lose.\n\n\ud83d\udcca Full performance history: https://crypto-trading-signals-eta.vercel.app\n\ud83d\udd17 Trade on Binance: https://www.binance.com/referral/earn-together/refertoearn2000575816?ref=EARNTOGETHER\n\n#CryptoSignals #BinanceFutures #CryptoTrading #HEMI #HEMIUSDT #FuturesTrading #AITrading #CryptoPakistan #ADVeeha\n\n\u2014 15 Dec 2026  11:47 PKT",
+    "queued_at": 1797317234,
+    "posted": false,
+    "ts_pkt": "15 Dec 11:47 PKT"
+  },
+  {
+    "id": "f8606ef3",
+    "pair": "RIFUSDT",
+    "type": "SHORT",
+    "timeframe": "4h",
+    "text": "$RIFUSDT \ud83d\udd34 SHORT Signal  |  \ud83e\udd48 SILVER  |  4h\n\n\ud83d\udccc Strategy: EMA_CROSSOVER strategy\n\n\u26a1 Trade Setup:\n   Entry:  $0.03550\n   SL:     $0.03695  (\u22124.08%)\n   TP:     $0.03261  (+8.15%)\n   R:R     1:2.00\n\n\n\ud83e\udd16 AI Signal Engine:\n   Confidence:  79%\n   ML Score:    0.452  (MODERATE)\n   Win Rate:    87%+ on this setup (live tracked)\n   Timeframe:   4h Binance Futures\n\n\u26a0\ufe0f This is NOT financial advice. Always use a stop loss.\n   Risk only what you can afford to lose.\n\n\ud83d\udcca Full performance history: https://crypto-trading-signals-eta.vercel.app\n\ud83d\udd17 Trade on Binance: https://www.binance.com/referral/earn-together/refertoearn2000575816?ref=EARNTOGETHER\n\n#CryptoSignals #BinanceFutures #CryptoTrading #RIF #RIFUSDT #FuturesTrading #AITrading #CryptoPakistan #ADVeeha\n\n\u2014 15 Dec 2026  11:47 PKT",
+    "queued_at": 1797317274,
+    "posted": false,
+    "ts_pkt": "15 Dec 11:47 PKT"
+  },
+  {
+    "id": "a45a28b4",
+    "pair": "EGLDUSDT",
+    "type": "LONG",
+    "timeframe": "5m",
+    "text": "$EGLDUSDT \ud83d\udfe2 LONG Signal  |  \ud83e\udd47 GOLDEN  |  5m\n\n\ud83d\udccc Strategy: PATTERN_ASCENDING_TRIANGLE strategy\n\n\u26a1 Trade Setup:\n   Entry:  $1.7800\n   SL:     $1.7685  (\u22120.65%)\n   TP:     $1.8048  (+1.39%)\n   R:R     1:2.15\n\n\n\ud83e\udd16 AI Signal Engine:\n   Confidence:  87%\n   ML Score:    0.542  (MODERATE)\n   Win Rate:    87%+ on this setup (live tracked)\n   Timeframe:   5m Binance Futures\n\n\u26a0\ufe0f This is NOT financial advice. Always use a stop loss.\n   Risk only what you can afford to lose.\n\n\ud83d\udcca Full performance history: https://crypto-trading-signals-eta.vercel.app\n\ud83d\udd17 Trade on Binance: https://www.binance.com/referral/earn-together/refertoearn2000575816?ref=EARNTOGETHER\n\n#CryptoSignals #BinanceFutures #CryptoTrading #EGLD #EGLDUSDT #FuturesTrading #AITrading #CryptoPakistan #ADVeeha\n\n\u2014 15 Dec 2026  14:31 PKT",
+    "queued_at": 1797327060,
+    "posted": false,
+    "ts_pkt": "15 Dec 14:31 PKT"
+  }
+]
