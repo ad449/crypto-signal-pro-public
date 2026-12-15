@@ -73,6 +73,28 @@ DOUBLE_TOLERANCE = 0.015   # 1.5%
 # Head & Shoulders — shoulder height tolerance
 HS_SHOULDER_TOL = 0.03     # 3%
 
+# Forming-stage flags — pole threshold is adaptive so low-volatility regimes
+# still register ~3% poles: pole_thr = max(0.03, 2.5 * ATR / close).
+# Confirmed-signal thresholds above stay unchanged.
+FORMING_POLE_FLOOR_PCT = 0.03   # floor for the forming-pole threshold
+FORMING_POLE_ATR_MULT  = 2.5    # ATR multiple for the forming-pole threshold
+
+# Forming double top/bottom — ATR-relative equality tolerance between extremes
+FORMING_DOUBLE_ATR_MULT = 1.5
+
+# Forming double top/bottom — price must still trade within this many ATR of the
+# pattern extremes for the structure to count as "forming" (not already resolved)
+FORMING_DOUBLE_NEAR_ATR = 2.5
+
+# Forming double top/bottom — a close probing the neckline by less than this many
+# ATR still counts as "neckline not yet broken"; anything deeper is a confirmed
+# breakdown territory and belongs to the confirmed detectors.
+FORMING_DOUBLE_NECK_ATR = 0.5
+
+# Forming H&S — shoulder-height tolerance floor and ATR multiple
+FORMING_HS_TOL_FLOOR = 0.02
+FORMING_HS_ATR_MULT  = 1.5
+
 # ── MAX SL% for pattern signals ───────────────────────────────────────────────
 # Losses analysis: bt_pattern losses had SL of 5-15% on 6h (ZECUSDT 12.7%, ARBUSDT 14.7%)
 # With $60 account and 5x leverage, 12% SL = liquidation.
@@ -863,6 +885,335 @@ def detect_wedge(candles: List[dict], pair: str, tf: str,
             )
 
     return None
+
+
+# ── Forming-stage detection + shared conflict evaluator ───────────────────────
+#
+# Purpose: catch patterns that are VISUALLY forming (pole happened, consolidation
+# underway, neckline not yet broken) so strategy signals firing INTO them can be
+# gated. Root cause this fixes: POLUSDT LONG 4h fired 2026-12-14 while a bearish
+# structure was forming on 4h; confirmed detectors only fire on breakout closes,
+# so nothing blocked the (later LOSS) entry.
+#
+# These helpers are consumers for gating/backtesting ONLY — detect_patterns()
+# emission logic and confirmed thresholds above are untouched.
+
+def detect_forming_patterns(candles: List[dict]) -> List[dict]:
+    """
+    Detect FORMING-stage patterns on closed candles (no breakout requirement).
+
+    Returns dicts: {pattern, direction, stage='forming', pole_pct, retrace_pct}.
+    Flags reuse detect_flag's pole/flag index math but drop the breakout-close
+    condition and lower the pole threshold adaptively:
+        pole_thr = max(0.03, 2.5 * ATR / close)
+    Forming H&S / double top-bottom use pivot structure with ATR-relative
+    tolerances and require the neckline to NOT yet be broken.
+    Single pass over pivots — O(n).
+    """
+    if candles is None or len(candles) < 40:
+        return []
+
+    out: List[dict] = []
+
+    try:
+        closes = [float(c['close']) for c in candles]
+        atr    = calc_atr(candles)
+        n      = len(candles)
+
+        # ── Forming flags ─────────────────────────────────────────────────────
+        pole_thr = max(FORMING_POLE_FLOOR_PCT,
+                       FORMING_POLE_ATR_MULT * atr / max(closes[-1], 1e-12))
+
+        bear_flag: Optional[dict] = None
+        bull_flag: Optional[dict] = None
+
+        for pole_len in [5, 7, 10, 12, 15]:
+            flag_len  = min(20, n - pole_len - 5)
+            if flag_len < 5: continue
+
+            pole_start = n - pole_len - flag_len
+            pole_end   = pole_start + pole_len
+            flag_end   = n - 1
+
+            pole_open  = closes[pole_start]
+            pole_close = closes[pole_end]
+            if pole_open <= 0: continue
+
+            pole_move = (pole_close - pole_open) / pole_open
+
+            flag_high = max(closes[pole_end:flag_end+1])
+            flag_low  = min(closes[pole_end:flag_end+1])
+            retrace   = (flag_high - flag_low) / max(abs(pole_move * pole_open), 1)
+
+            if retrace > FLAG_MAX_RETRACE:
+                continue
+
+            # No breakout/breakdown close condition at all — that is the point:
+            # the pattern is still forming.
+            if bear_flag is None and pole_move <= -pole_thr:
+                bear_flag = {
+                    'pattern': 'Bear Flag', 'direction': 'SHORT', 'stage': 'forming',
+                    'pole_pct': round(pole_move * 100, 2),
+                    'retrace_pct': round(retrace * 100, 2),
+                }
+            if bull_flag is None and pole_move >= pole_thr:
+                bull_flag = {
+                    'pattern': 'Bull Flag', 'direction': 'LONG', 'stage': 'forming',
+                    'pole_pct': round(pole_move * 100, 2),
+                    'retrace_pct': round(retrace * 100, 2),
+                }
+
+        if bear_flag: out.append(bear_flag)
+        if bull_flag: out.append(bull_flag)
+
+        # ── Forming structural patterns (single pivot pass) ───────────────────
+        pivot_highs, pivot_lows = find_pivots(candles)
+        last_close = closes[-1]
+
+        # Forming Head & Shoulders: last three pivot highs, middle is the head,
+        # shoulders within max(2%, 1.5*ATR/neckline_ref) of each other, both
+        # inter-peak troughs exist, and the neckline is NOT yet broken.
+        if len(pivot_highs) >= 3:
+            ls, head, rs = pivot_highs[-3], pivot_highs[-2], pivot_highs[-1]
+            if (head.price > ls.price and head.price > rs.price
+                    and rs.idx - ls.idx >= 8):
+                neckline_ref = (ls.price + rs.price) / 2.0
+                hs_tol = max(FORMING_HS_TOL_FLOOR,
+                             FORMING_HS_ATR_MULT * atr / max(neckline_ref, 1e-12))
+                trough_ls_head = [p for p in pivot_lows if ls.idx < p.idx < head.idx]
+                trough_head_rs = [p for p in pivot_lows if head.idx < p.idx < rs.idx]
+                if (trough_ls_head and trough_head_rs
+                        and abs(ls.price - rs.price) / max(neckline_ref, 1e-12) <= hs_tol):
+                    neckline = (min(p.price for p in trough_ls_head) +
+                                min(p.price for p in trough_head_rs)) / 2.0
+                    if last_close > neckline:  # neckline not yet broken
+                        out.append({'pattern': 'Head & Shoulders', 'direction': 'SHORT',
+                                    'stage': 'forming', 'pole_pct': 0.0, 'retrace_pct': 0.0})
+
+        # Forming Inverse H&S: mirror on pivot lows.
+        if len(pivot_lows) >= 3:
+            ls, head, rs = pivot_lows[-3], pivot_lows[-2], pivot_lows[-1]
+            if (head.price < ls.price and head.price < rs.price
+                    and rs.idx - ls.idx >= 8):
+                neckline_ref = (ls.price + rs.price) / 2.0
+                hs_tol = max(FORMING_HS_TOL_FLOOR,
+                             FORMING_HS_ATR_MULT * atr / max(neckline_ref, 1e-12))
+                peak_ls_head = [p for p in pivot_highs if ls.idx < p.idx < head.idx]
+                peak_head_rs = [p for p in pivot_highs if head.idx < p.idx < rs.idx]
+                if (peak_ls_head and peak_head_rs
+                        and abs(ls.price - rs.price) / max(neckline_ref, 1e-12) <= hs_tol):
+                    neckline = (max(p.price for p in peak_ls_head) +
+                                max(p.price for p in peak_head_rs)) / 2.0
+                    if last_close < neckline:  # neckline not yet broken
+                        out.append({'pattern': 'Inverse Head & Shoulders', 'direction': 'LONG',
+                                    'stage': 'forming', 'pole_pct': 0.0, 'retrace_pct': 0.0})
+
+        # Forming Double Top: last two pivot highs within 1.5*ATR of each other,
+        # >= 5 candles apart, second high is the latest structural extreme, and
+        # price still holds ABOVE the neckline (min low between the two highs).
+        if len(pivot_highs) >= 2:
+            h1, h2 = pivot_highs[-2], pivot_highs[-1]
+            between = candles[h1.idx:h2.idx+1] if h2.idx > h1.idx else []
+            if (h2.idx - h1.idx >= 5 and between
+                    and abs(h1.price - h2.price) <= FORMING_DOUBLE_ATR_MULT * atr):
+                neckline = min(c['low'] for c in between)
+                extreme  = max(h1.price, h2.price)
+                # neckline not decisively broken (close may probe it by < 0.5 ATR)
+                # AND price still trading near the twin highs
+                if (last_close > neckline - FORMING_DOUBLE_NECK_ATR * atr
+                        and abs(extreme - last_close) <= FORMING_DOUBLE_NEAR_ATR * atr):
+                    out.append({'pattern': 'Double Top', 'direction': 'SHORT',
+                                'stage': 'forming', 'pole_pct': 0.0, 'retrace_pct': 0.0})
+
+        # Forming Double Bottom: mirror on pivot lows.
+        if len(pivot_lows) >= 2:
+            l1, l2 = pivot_lows[-2], pivot_lows[-1]
+            between = candles[l1.idx:l2.idx+1] if l2.idx > l1.idx else []
+            if (l2.idx - l1.idx >= 5 and between
+                    and abs(l1.price - l2.price) <= FORMING_DOUBLE_ATR_MULT * atr):
+                neckline = max(c['high'] for c in between)
+                extreme  = min(l1.price, l2.price)
+                # neckline not decisively broken (close may probe it by < 0.5 ATR)
+                # AND price still trading near the twin lows
+                if (last_close < neckline + FORMING_DOUBLE_NECK_ATR * atr
+                        and abs(last_close - extreme) <= FORMING_DOUBLE_NEAR_ATR * atr):
+                    out.append({'pattern': 'Double Bottom', 'direction': 'LONG',
+                                'stage': 'forming', 'pole_pct': 0.0, 'retrace_pct': 0.0})
+
+        # Dedupe by pattern name (flags already deduped per side).
+        seen = set()
+        deduped = []
+        for entry in out:
+            if entry['pattern'] in seen:
+                continue
+            seen.add(entry['pattern'])
+            deduped.append(entry)
+        return deduped
+
+    except Exception as e:
+        log.debug(f'Forming-pattern detection failed: {e}')
+        return []
+
+
+def detect_engulfing(candles: List[dict]) -> Optional[str]:
+    """
+    Last closed candle engulfing check for the conflict gate.
+    'Bearish Engulfing' — red candle, real body >= 0.6 of its range, body fully
+    engulfs the previous candle's body. Mirror returns 'Bullish Engulfing'.
+    """
+    try:
+        if candles is None or len(candles) < 2:
+            return None
+        cur, prev = candles[-1], candles[-2]
+
+        cur_range = float(cur['high']) - float(cur['low'])
+        if cur_range <= 0:
+            return None
+        cur_body = abs(float(cur['close']) - float(cur['open']))
+        if cur_body < 0.6 * cur_range:
+            return None
+
+        cur_top  = max(float(cur['close']),  float(cur['open']))
+        cur_bot  = min(float(cur['close']),  float(cur['open']))
+        prev_top = max(float(prev['close']), float(prev['open']))
+        prev_bot = min(float(prev['close']), float(prev['open']))
+
+        engulfs = (cur_top >= prev_top and cur_bot <= prev_bot
+                   and (cur_top - cur_bot) > (prev_top - prev_bot))
+        if not engulfs:
+            return None
+
+        if float(cur['close']) < float(cur['open']):
+            return 'Bearish Engulfing'
+        if float(cur['close']) > float(cur['open']):
+            return 'Bullish Engulfing'
+        return None
+    except Exception:
+        return None
+
+
+def detect_channel(candles: List[dict]) -> Optional[str]:
+    """
+    Channel structure for the conflict gate: both boundary trendlines fitted on
+    the last >= 3 pivot highs / pivot lows, falling or rising, roughly parallel.
+    Returns 'Falling Channel' (bearish structure) / 'Rising Channel' (bullish).
+    """
+    try:
+        if candles is None or len(candles) < 40:
+            return None
+        pivot_highs, pivot_lows = find_pivots(candles)
+        if len(pivot_highs) < MIN_PIVOTS or len(pivot_lows) < MIN_PIVOTS:
+            return None
+
+        res_line = fit_trendline(pivot_highs[-MIN_PIVOTS:], min_r2=0.70)
+        sup_line = fit_trendline(pivot_lows[-MIN_PIVOTS:],  min_r2=0.70)
+        if res_line is None or sup_line is None:
+            return None
+
+        width = max(res_line.end_idx, sup_line.end_idx) - min(res_line.start_idx, sup_line.start_idx)
+        if width < MIN_PATTERN_CANDLES or width > MAX_PATTERN_CANDLES:
+            return None
+
+        parallel = abs(res_line.slope - sup_line.slope) <= \
+            0.35 * max(abs(res_line.slope), abs(sup_line.slope), 1e-12)
+        if not parallel:
+            return None
+
+        if res_line.is_falling() and sup_line.is_falling():
+            return 'Falling Channel'
+        if res_line.is_rising() and sup_line.is_rising():
+            return 'Rising Channel'
+        return None
+    except Exception:
+        return None
+
+
+# Patterns that block a LONG (bearish structure) / a SHORT (bullish structure).
+BLOCK_LONG_PATTERNS = {
+    'Bear Flag', 'Head & Shoulders', 'Double Top', 'Descending Triangle',
+    'Bearish Engulfing', 'Falling Channel', 'Rising Wedge',
+}
+BLOCK_SHORT_PATTERNS = {
+    'Bull Flag', 'Inverse Head & Shoulders', 'Double Bottom', 'Ascending Triangle',
+    'Bullish Engulfing', 'Rising Channel', 'Falling Wedge',
+}
+
+
+def evaluate_conflict(sig_type: str, candles: List[dict]) -> Optional[str]:
+    """
+    Shared directional-conflict gate core.
+
+    Given a strategy signal direction and the candles it fired on, return the
+    NAME of the first pattern that conflicts with it (blocking pattern), or None.
+
+    Sources consulted (in order):
+      1. detect_forming_patterns(candles)          — forming-stage structures
+      2. detect_engulfing(candles)                  — last-candle engulfing
+      3. detect_channel(candles)                    — channel structure
+      4. Raw confirmed detectors (triangle / flag / double / H&S / wedge) run
+         directly on pivots — NOT via detect_patterns(), whose RSI/EMA/volume
+         filters hide structurally confirmed patterns from a gate consumer.
+         Any confirmed PatternSignal whose direction opposes the signal blocks
+         it (this also covers Symmetrical Triangle breaks against the signal).
+    Never raises — returns None on any error so the gate cannot crash a scanner.
+    """
+    try:
+        if candles is None or len(candles) < 40:
+            return None
+        direction = (sig_type or '').strip().upper()
+        if direction not in ('LONG', 'SHORT'):
+            return None
+
+        candidates: List[Tuple[str, Optional[str]]] = []
+
+        for f in detect_forming_patterns(candles):
+            candidates.append((f.get('pattern'), f.get('direction')))
+
+        engulf = detect_engulfing(candles)
+        if engulf:
+            candidates.append((engulf, 'SHORT' if engulf.startswith('Bear') else 'LONG'))
+
+        channel = detect_channel(candles)
+        if channel:
+            candidates.append((channel, 'SHORT' if channel.startswith('Falling') else 'LONG'))
+
+        pivot_highs, pivot_lows = find_pivots(candles)
+        confirmed: List[PatternSignal] = []
+        detectors = (
+            lambda: detect_triangle(candles, 'GATE', 'gate', pivot_highs, pivot_lows),
+            lambda: detect_flag(candles, 'GATE', 'gate'),
+            lambda: detect_double(candles, 'GATE', 'gate', pivot_highs, pivot_lows),
+            lambda: detect_head_shoulders(candles, 'GATE', 'gate', pivot_highs, pivot_lows),
+            lambda: detect_wedge(candles, 'GATE', 'gate', pivot_highs, pivot_lows),
+        )
+        for detector in detectors:
+            try:
+                sig = detector()
+                if sig is not None:
+                    confirmed.append(sig)
+                    candidates.append((sig.pattern, sig.direction))
+            except Exception:
+                continue
+
+        if direction == 'LONG':
+            blockers, opposing = BLOCK_LONG_PATTERNS, 'SHORT'
+        else:
+            blockers, opposing = BLOCK_SHORT_PATTERNS, 'LONG'
+
+        for name, _dir in candidates:
+            if name in blockers:
+                return name
+
+        # Direction-based confirmed conflict (covers patterns not name-listed,
+        # e.g. a Symmetrical Triangle broken against the signal).
+        for sig in confirmed:
+            if sig.direction == opposing:
+                return sig.pattern
+
+        return None
+    except Exception as e:
+        log.debug(f'Conflict evaluation failed: {e}')
+        return None
 
 
 # ── Main Entry Point ──────────────────────────────────────────────────────────
