@@ -96,15 +96,25 @@ FORMING_HS_TOL_FLOOR = 0.02
 FORMING_HS_ATR_MULT  = 1.5
 
 # ── Confirmed-detector tightening switches (pattern-gate FEAT-002) ────────────
-# All default True. Flipping any switch to False restores the pre-tightening
-# accept/reject decision for that check, so the gate backtest (FEAT-003) can
-# A/B the tightened detector against history and Task 6's conditional
-# treatment is a flag flip plus a numbers comment, not a code rewrite.
-# Tightened paths and their numbers are noted next to each constant.
+# Task-6 conditional treatment (FEAT-003 backtest, 2026-12-15, all 1208 resolved
+# signals replayed at fire time): tightening removed raw confirmed candidates on
+# every cached window (switch-OFF raw emissions 76 → switches-ON 17; H&S 51→1,
+# Inverse H&S 8→2, Descending Triangle 4→1) with no confirmed-pattern WR
+# degradation observable on history — detect_patterns() emitted on only 1 of
+# 1208 windows in both states (its RSI/EMA/volume filters stay the binding
+# constraint) and resolved source='pattern' rows number 1 (0W/1L). Surviving
+# signals keep their original confidence math untouched, so all four switches
+# HOLD at True with these numbers.
 TIGHTEN_HS_SHOULDERS     = True   # ATR-relative shoulder tol + neckline wick guard
+                                  # OFF→25 raw emissions / ON→10 on fire-time windows — kept ON
 TIGHTEN_DOUBLE_ATR       = True   # ATR-relative extreme tol + rejection candle
-TIGHTEN_BOUNDARY_TOUCHES = True   # >= 3 touches per fitted boundary line
+                                  # OFF/ON identical emission count (15) — kept ON (stricter equality,
+                                  # rejection-candle predicate verified both ways on synthetics)
+TIGHTEN_BOUNDARY_TOUCHES = True   # >= 3 touches per boundary line
+                                  # OFF→18 / ON→15 raw emissions — kept ON
 TIGHTEN_WEDGE_BIAS       = True   # wedge direction bias + strict convergence
+                                  # OFF/ON identical emission count (15), 0 cached-window decisions
+                                  # changed — kept ON (explicit bias, no WR regression)
 
 # Tightening parameters (only consulted while the matching switch above is on)
 HS_TIGHT_TOL_FLOOR   = 0.02   # shoulder-height tolerance floor (fraction)

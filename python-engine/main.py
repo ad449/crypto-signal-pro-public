@@ -64,7 +64,8 @@ from trader import (execute_trade, test_connection, get_balance,
                     get_open_positions, cancel_all_orders)
 '''
 from ml_scorer import is_signal_approved, init_scorer, get_ml_stats, inject_btc_context
-from pattern_engine import detect_patterns, PatternSignal
+from pattern_engine import (detect_patterns, PatternSignal,
+                           evaluate_conflict, detect_forming_patterns)
 from pydantic import BaseModel
 
 # ── Bot callback — called by engine when a signal fires ───────────────────────
@@ -358,6 +359,26 @@ TF_TO_BINANCE = {
 }
 
 BINANCE_REST = 'https://api.binance.com/api/v3'
+
+# ── Pattern-conflict gate (FEAT-004, Task 6 enable-or-hold decision) ────────────
+# Backtest over all 1208 resolved signals (backtest_pattern_gates.py, 2026-12-15):
+#   ALL-RESOLVED : pass WR 15.3% | blocked 99W/303L | save rate 75.4% | net +77.90R
+#                  (inflated by the 7.2%-WR MTF_SHORT backtest population — not usable alone)
+#   LIVE-ONLY    : WR before gate 57.3% (43W/32L) → after gate 61.5% (24W/15L),
+#                  blocked 19W/17L, live save rate 47.2%, wins lost 19 (=52% of blocked),
+#                  blocked-R lost +22.31R vs blocked-R saved +17.00R → net -5.31R.
+# Enable thresholds (save rate >= 60% AND wins lost <= 15% of blocked) FAIL on the
+# live set: 47.2% < 60% and 52% >> 15%. The gate raises live WR but costs more R
+# than it saves because LONG-side blockers are anti-correlated live (Bear Flag
+# blocked 10 live LONGs, 0 went on to lose; Double Top 5/11 correct) while
+# SHORT-side blockers are historically 73.8-86.4% correct. Held OFF until a
+# pattern-scoped variant is backtested. The wiring stays armed: flipping this
+# flag to True activates [PATTERN GATE] blocking + raw_signals audit trail.
+PATTERN_GATE_ENABLED = False
+
+# Per scan-pass pattern context cache: {'<PAIR>_<tf>': (last_candle_time, ctx)}
+# where ctx = {'conflict': {'LONG': name|None, 'SHORT': name|None}, 'forming': [pattern dicts]}
+_pattern_ctx_cache: Dict[str, tuple] = {}
 
 # Candle store: {pair_tf: list of OHLCV dicts}
 candle_store: Dict[str, List[dict]] = {}
@@ -2017,6 +2038,106 @@ def _alert_signal(sig: dict, pair: str, tf: str):
     except Exception:
         pass
 
+def _get_pattern_ctx(pair: str, tf: str, candles: list) -> dict:
+    """Compute (and cache per scan pass) forming patterns + per-side conflicts.
+
+    Cached under f'{pair}_{tf}' and recomputed only when the latest candle time
+    changes, so forming patterns are evaluated once per pair+tf per scan pass.
+    Any detector error degrades to a neutral empty context — the gate must
+    never crash the scanner.
+    """
+    key = f"{pair}_{tf}"
+    if len(candles) < 40:
+        cached = _pattern_ctx_cache.get(key)
+        return cached[1] if cached else {'conflict': {'LONG': None, 'SHORT': None}, 'forming': []}
+    try:
+        last_ct = candles[-1]['time']
+        cached = _pattern_ctx_cache.get(key)
+        if cached and cached[0] == last_ct:
+            return cached[1]
+        ctx = {'conflict': {'LONG': None, 'SHORT': None}, 'forming': []}
+        try:
+            ctx['forming'] = detect_forming_patterns(candles)
+        except Exception:
+            ctx['forming'] = []
+        try:
+            ctx['conflict']['LONG']  = evaluate_conflict('LONG', candles)
+            ctx['conflict']['SHORT'] = evaluate_conflict('SHORT', candles)
+        except Exception:
+            ctx['conflict'] = {'LONG': None, 'SHORT': None}
+        _pattern_ctx_cache[key] = (last_ct, ctx)
+        return ctx
+    except Exception:
+        return {'conflict': {'LONG': None, 'SHORT': None}, 'forming': []}
+
+
+def _pattern_conflict(sig_type: str, pair: str, tf: str, candles: list) -> Optional[str]:
+    """Return the pattern name that blocks this signal side, or None.
+
+    Resolves candles from the passed list, falling back to candle_store key
+    f'{pair}_{tf}'. Returns None whenever the gate is disabled, candles are
+    missing or shorter than the ~40-candle window the forming detectors need,
+    or no conflicting pattern exists — so it can never hard-block a strategy
+    on thin data (e.g. short 5m histories simply never block).
+    """
+    if not PATTERN_GATE_ENABLED:
+        return None
+    if sig_type not in ('LONG', 'SHORT'):
+        return None
+    try:
+        cs = candles or candle_store.get(f"{pair}_{tf}", [])
+        if len(cs) < 40:
+            return None
+        ctx = _get_pattern_ctx(pair, tf, cs)
+        return ctx['conflict'].get(sig_type)
+    except Exception:
+        return None
+
+
+def _gate_save(sig: dict, pair: str, tf: str, strategy_label: str) -> bool:
+    """Central save path for every ACTIVE strategy.
+
+    Replaces bare save_signal(sig) at each active strategy site:
+      1. Pattern-conflict gate — when a forming/confirmed pattern opposes the
+         signal's direction, the signal is NOT written to signals; it is
+         recorded in raw_signals with ml_blocked=2 and strategy
+         '<LABEL>|PATTERN_CONFLICT_<pattern>', and '[PATTERN GATE] pair tf side
+         blocked by <pattern>' is logged. No bot notify / desktop alert runs.
+      2. Otherwise, if a FORMING pattern aligned with the signal's own direction
+         exists, indicators['forming_pattern'] = '<name>' is attached (never
+         overwriting an existing key) for later ML feature use, then
+         save_signal(sig) runs as before.
+
+    Candle lookup goes through candle_store[f'{pair}_{tf}']; series shorter than
+    the detectors' 40-candle window (e.g. freshly bootstrapped 5m streams)
+    simply never block — see _pattern_conflict.
+    """
+    try:
+        sig_type = sig.get('type', '')
+        pattern = _pattern_conflict(sig_type, pair, tf, [])
+        if pattern:
+            log.info(f'[PATTERN GATE] {pair} {tf} {sig_type} blocked by {pattern}')
+            _save_pre_ml(sig, strategy=f'{strategy_label}|PATTERN_CONFLICT_{pattern}',
+                         ml_score=0.0, ml_threshold=0.0, ml_blocked=2)
+            return False
+        try:
+            ctx = _get_pattern_ctx(pair, tf, candle_store.get(f"{pair}_{tf}", []))
+            forming = ctx.get('forming') or []
+            ind = sig.get('indicators') or {}
+            if isinstance(ind, dict) and 'forming_pattern' not in ind:
+                for f in forming:
+                    if f.get('direction') == sig_type:
+                        sig['indicators']['forming_pattern'] = f.get('pattern', '')
+                        break
+        except Exception:
+            pass
+        save_signal(sig)
+        return True
+    except Exception as e:
+        log.debug(f'_gate_save failed for {pair} {tf}: {e}')
+        return False
+
+
 async def run_analysis(pair: str, tf: str):
     """Run RSI confluence strategy on the latest candles for a pair/TF."""
     candles = candle_store.get(f"{pair}_{tf}", [])
@@ -2120,7 +2241,7 @@ async def run_analysis(pair: str, tf: str):
             if f'🟣 Strategy: RSI Reversal' not in sig['reasons']:
                 sig['reasons'].insert(0, f'🟣 Strategy: RSI Reversal ({sig["type"]}) — {tf} extreme zone')
 
-            save_signal(sig)
+            _gate_save(sig, pair, tf, 'RSI_REVERSAL')
 
             # ── Voice + Desktop alert ──────────────────────────────────
             _alert_signal(sig, pair, tf)
@@ -2196,7 +2317,7 @@ async def run_analysis(pair: str, tf: str):
                     continue
 
                 # Save to DB
-                save_signal(pd)
+                _gate_save(pd, pair, tf, 'PATTERN')
                 _notify_bot(pd)
                 _alert_signal(pd, pair, tf)   # ← voice + desktop alert
 
@@ -2268,7 +2389,7 @@ async def run_analysis(pair: str, tf: str):
                         _save_blocked(pb, ml_score, pb_ml_thresh, f'EMA_PULLBACK_{pb.get("setup_type","EMA_PB")}')
                         continue
 
-                    save_signal(pb)
+                    _gate_save(pb, pair, tf, f'EMA_PULLBACK_{setup}')
                     _notify_bot(pb)
                     _alert_signal(pb, pair, tf)   # ← voice + desktop alert
                     log.info(
@@ -2330,7 +2451,7 @@ async def run_analysis(pair: str, tf: str):
                         f"EMA Bear Pullback — price bounced to EMA21/50 in downtrend ({tf}). "
                         f"Setup: {bs.get('setup_type')}. BTC bearish ✅"
                     )
-                    save_signal(bs)
+                    _gate_save(bs, pair, tf, f'EMA_BEAR_{bs.get("setup_type","BEAR_PB")}')
                     _notify_bot(bs)
                     _alert_signal(bs, pair, tf)
                     log.info(
@@ -2379,7 +2500,7 @@ async def run_analysis(pair: str, tf: str):
                     bs['ml_score'] = round(ml_score_bb, 3)
                     bs['indicators']['ml_score'] = round(ml_score_bb, 3)
                     # ML advisory only (like FVG/EMA_BEAR) — strategy gates are the filter
-                    save_signal(bs)
+                    _gate_save(bs, pair, tf, 'BB_RANGE')
                     _notify_bot(bs)
                     _alert_signal(bs, pair, tf)
                     log.info(
@@ -2496,7 +2617,7 @@ async def run_analysis(pair: str, tf: str):
                         log.debug(f"[ML BLOCK] PEAK REV {pair} score={ml_score_pk:.3f}")
                         _save_blocked(ps, ml_score_pk, ml_thresh_pk, 'PEAK_REVERSAL_SHORT')
                         continue
-                    save_signal(ps)
+                    _gate_save(ps, pair, '4h', 'PEAK_REVERSAL_SHORT')
                     # Update ml_score + ml_passed in DB
                     try:
                         import sqlite3 as _sq3; from pathlib import Path as _P
@@ -2594,7 +2715,7 @@ async def run_analysis(pair: str, tf: str):
                         log.debug(f"[ML BLOCK] FVG {pair} score={ml_score_fvg:.3f}")
                         _save_blocked(fs, ml_score_fvg, 0.50, 'FVG_FILL')
                         continue
-                    save_signal(fs)
+                    _gate_save(fs, pair, tf, 'FVG_FILL')
                     # Update ml_score + ml_passed in DB (save_signal doesn't do this yet)
                     try:
                         import sqlite3 as _sq3
@@ -2677,7 +2798,7 @@ async def run_analysis(pair: str, tf: str):
                         # Stale guard: max 1 candle period (1h)
                         if time.time() - bk1h['candleTime'] <= 3600:
                             _save_pre_ml(bk1h, strategy='BREAKOUT_1H', ml_threshold=0.0)
-                            save_signal(bk1h)
+                            _gate_save(bk1h, pair, '1h', 'BREAKOUT_1H')
                             _notify_bot(bk1h)
                             _alert_signal(bk1h, pair, '1h')
                             log.info(
@@ -2975,7 +3096,7 @@ async def binance_websocket():
                                                             )
                                                             _save_blocked(spike, _ml_sp, _ML_THRESH_SPIKE, 'VOLUME_SPIKE_PUMP')
                                                         else:
-                                                            save_signal(spike)
+                                                            _gate_save(spike, pair, tf, 'VOLUME_SPIKE_PUMP')
                                                             _notify_bot(spike)
                                                             _alert_signal(spike, pair, tf)
                                                             log.info(
@@ -3056,7 +3177,7 @@ async def binance_websocket():
                                                             )
                                                             _save_blocked(bk, _ml_bk, _ML_THRESH_BK, 'BREAKOUT_LONG')
                                                         else:
-                                                            save_signal(bk)
+                                                            _gate_save(bk, pair, '15m', 'BREAKOUT_LONG')
                                                             _notify_bot(bk)
                                                             _alert_signal(bk, pair, '15m')
                                                             log.info(
@@ -3118,7 +3239,7 @@ async def binance_websocket():
                                                             )
                                                             _save_blocked(pdh_sig, _ml_pdh, _ML_THRESH_PDH, 'PDH_PDL_REJECTION')
                                                         else:
-                                                            save_signal(pdh_sig)
+                                                            _gate_save(pdh_sig, pair, tf, 'PDH_PDL_REJECTION')
                                                             _notify_bot(pdh_sig)
                                                             _alert_signal(pdh_sig, pair, tf)
                                                             log.info(
