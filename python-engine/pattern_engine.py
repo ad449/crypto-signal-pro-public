@@ -95,6 +95,25 @@ FORMING_DOUBLE_NECK_ATR = 0.5
 FORMING_HS_TOL_FLOOR = 0.02
 FORMING_HS_ATR_MULT  = 1.5
 
+# ── Confirmed-detector tightening switches (pattern-gate FEAT-002) ────────────
+# All default True. Flipping any switch to False restores the pre-tightening
+# accept/reject decision for that check, so the gate backtest (FEAT-003) can
+# A/B the tightened detector against history and Task 6's conditional
+# treatment is a flag flip plus a numbers comment, not a code rewrite.
+# Tightened paths and their numbers are noted next to each constant.
+TIGHTEN_HS_SHOULDERS     = True   # ATR-relative shoulder tol + neckline wick guard
+TIGHTEN_DOUBLE_ATR       = True   # ATR-relative extreme tol + rejection candle
+TIGHTEN_BOUNDARY_TOUCHES = True   # >= 3 touches per fitted boundary line
+TIGHTEN_WEDGE_BIAS       = True   # wedge direction bias + strict convergence
+
+# Tightening parameters (only consulted while the matching switch above is on)
+HS_TIGHT_TOL_FLOOR   = 0.02   # shoulder-height tolerance floor (fraction)
+HS_TIGHT_ATR_MULT    = 1.5    # 1.5 * ATR / neckline shoulder tolerance
+DOUBLE_ATR_MULT      = 1.5    # two extremes equal within 1.5 * ATR
+DOUBLE_REJECT_ATR    = 0.25   # rejection candle closes 0.25 * ATR back inside
+BOUNDARY_MIN_TOUCHES = 3      # touches required per boundary line
+TOUCH_ATR_MULT       = 0.6    # a pivot within 0.6 * ATR of the line = a touch
+
 # ── MAX SL% for pattern signals ───────────────────────────────────────────────
 # Losses analysis: bt_pattern losses had SL of 5-15% on 6h (ZECUSDT 12.7%, ARBUSDT 14.7%)
 # With $60 account and 5x leverage, 12% SL = liquidation.
@@ -289,6 +308,19 @@ def find_convergence(line1: TrendLine, line2: TrendLine) -> Optional[int]:
     return int(x_intersect)
 
 
+def _line_touches(pivots: List[PivotPoint], line: TrendLine, atr: float) -> int:
+    """
+    Count boundary touches: a pivot touches the fitted line when its price is
+    within TOUCH_ATR_MULT * ATR of the line's value at the pivot's index.
+    Used by the triangle/wedge tightening to demand >= BOUNDARY_MIN_TOUCHES
+    real touches per boundary instead of trusting a 3-point regression fit.
+    """
+    if line is None:
+        return 0
+    return sum(1 for p in pivots
+               if abs(p.price - line.price_at(p.idx)) <= TOUCH_ATR_MULT * atr)
+
+
 # ── Step 3: Volume Analysis ───────────────────────────────────────────────────
 
 def avg_volume(candles: List[dict], lookback: int = 20) -> float:
@@ -343,6 +375,18 @@ def detect_triangle(candles: List[dict], pair: str, tf: str,
     if res_line is None or sup_line is None:
         return None
 
+    close   = candles[-1]['close']
+    atr     = calc_atr(candles)
+    cur_idx = len(candles) - 1
+
+    # Boundary-touch tightening: a triangle whose resistance or support line is
+    # touched fewer than BOUNDARY_MIN_TOUCHES times among the recent pivots is a
+    # regression artifact, not a traded boundary — reject it.
+    if TIGHTEN_BOUNDARY_TOUCHES:
+        if (_line_touches(pivot_highs[-8:], res_line, atr) < BOUNDARY_MIN_TOUCHES
+                or _line_touches(pivot_lows[-8:],  sup_line, atr) < BOUNDARY_MIN_TOUCHES):
+            return None
+
     # Check pattern width
     start_idx = min(res_line.start_idx, sup_line.start_idx)
     end_idx   = max(res_line.end_idx,   sup_line.end_idx)
@@ -354,10 +398,6 @@ def detect_triangle(candles: List[dict], pair: str, tf: str,
     conv_idx = find_convergence(res_line, sup_line)
     if conv_idx is None:
         return None
-
-    close   = candles[-1]['close']
-    atr     = calc_atr(candles)
-    cur_idx = len(candles) - 1
 
     res_now = res_line.price_at(cur_idx)
     sup_now = sup_line.price_at(cur_idx)
@@ -600,11 +640,25 @@ def detect_double(candles: List[dict], pair: str, tf: str,
         for i in range(len(lows)-1):
             for j in range(i+1, len(lows)):
                 l1, l2 = lows[i], lows[j]
-                # Two lows must be similar price
-                if abs(l1.price - l2.price) / max(l1.price, 1) > DOUBLE_TOLERANCE:
+                # Two lows must be similar price — ATR-relative equality when
+                # tightened (1.5 * ATR floor beats the fixed 1.5% in calm
+                # regimes and stops over-merging distant lows in wild ones).
+                diff = abs(l1.price - l2.price)
+                if TIGHTEN_DOUBLE_ATR:
+                    if diff > max(DOUBLE_TOLERANCE * max(l1.price, 1),
+                                  DOUBLE_ATR_MULT * atr):
+                        continue
+                elif diff / max(l1.price, 1) > DOUBLE_TOLERANCE:
                     continue
                 # Must be separated by at least 5 candles
                 if l2.idx - l1.idx < 5:
+                    continue
+                # Rejection candle at the second low: some candle within 4 of
+                # the second extreme must close back inside the range (above the
+                # low) — a level that was never defended is not a double bottom.
+                if TIGHTEN_DOUBLE_ATR and not any(
+                        c['close'] > l2.price + DOUBLE_REJECT_ATR * atr
+                        for c in candles[l2.idx:min(l2.idx + 4, n)]):
                     continue
                 # Neckline = highest point between the two lows
                 between = candles[l1.idx:l2.idx+1]
@@ -644,9 +698,21 @@ def detect_double(candles: List[dict], pair: str, tf: str,
         for i in range(len(highs)-1):
             for j in range(i+1, len(highs)):
                 h1, h2 = highs[i], highs[j]
-                if abs(h1.price - h2.price) / max(h1.price, 1) > DOUBLE_TOLERANCE:
+                diff = abs(h1.price - h2.price)
+                if TIGHTEN_DOUBLE_ATR:
+                    if diff > max(DOUBLE_TOLERANCE * max(h1.price, 1),
+                                  DOUBLE_ATR_MULT * atr):
+                        continue
+                elif diff / max(h1.price, 1) > DOUBLE_TOLERANCE:
                     continue
                 if h2.idx - h1.idx < 5:
+                    continue
+                # Rejection candle at the second high: some candle within 4 of
+                # the second extreme must close back inside the range (below the
+                # high) before a neckline break may be read as a double top.
+                if TIGHTEN_DOUBLE_ATR and not any(
+                        c['close'] < h2.price - DOUBLE_REJECT_ATR * atr
+                        for c in candles[h2.idx:min(h2.idx + 4, n)]):
                     continue
                 between  = candles[h1.idx:h2.idx+1]
                 if not between: continue
@@ -706,9 +772,6 @@ def detect_head_shoulders(candles: List[dict], pair: str, tf: str,
             # Head must be higher than both shoulders
             if not (head.price > ls.price and head.price > rs.price):
                 continue
-            # Shoulders must be at similar height
-            if abs(ls.price - rs.price) / max(ls.price, 1) > HS_SHOULDER_TOL:
-                continue
             # Head must be meaningfully higher
             if head.price < max(ls.price, rs.price) * 1.01:
                 continue
@@ -716,7 +779,9 @@ def detect_head_shoulders(candles: List[dict], pair: str, tf: str,
             if rs.idx - ls.idx < 8:
                 continue
 
-            # Neckline: line through troughs between LS-Head and Head-RS
+            # Neckline: line through troughs between LS-Head and Head-RS.
+            # Computed BEFORE the shoulder check so the tightened tolerance
+            # can scale ATR against the neckline level itself.
             lows_between_ls_head = [p for p in pivot_lows if ls.idx < p.idx < head.idx]
             lows_between_head_rs = [p for p in pivot_lows if head.idx < p.idx < rs.idx]
             if not lows_between_ls_head or not lows_between_head_rs:
@@ -725,7 +790,25 @@ def detect_head_shoulders(candles: List[dict], pair: str, tf: str,
             neckline = (min(p.price for p in lows_between_ls_head) +
                         min(p.price for p in lows_between_head_rs)) / 2
 
+            # Shoulders must be at similar height — ATR-relative when tightened:
+            # tol = max(2%, 1.5 * ATR / neckline). Low-vol regimes keep the 2%
+            # floor; volatile regimes allow shoulders up to 1.5 ATR apart,
+            # which the old fixed 3% rejected outright.
+            shoulder_tol = HS_SHOULDER_TOL if not TIGHTEN_HS_SHOULDERS else \
+                max(HS_TIGHT_TOL_FLOOR,
+                    HS_TIGHT_ATR_MULT * atr / max(neckline, 1e-12))
+            if abs(ls.price - rs.price) / max(ls.price, 1) > shoulder_tol:
+                continue
+
             if close < neckline * (1 - BREAKOUT_PCT):
+                # Wick-only rejection guard: the confirming candle must OPEN
+                # at/above the line and CLOSE through it, so a mere low-wick
+                # poke below the neckline can never confirm the break.
+                if TIGHTEN_HS_SHOULDERS:
+                    cur = candles[-1]
+                    if not (cur['close'] < neckline
+                            and cur['open'] >= neckline * (1 - BREAKOUT_PCT)):
+                        continue
                 depth  = head.price - neckline
                 target = neckline - depth
                 sl     = rs.price + atr * 0.3
@@ -757,8 +840,6 @@ def detect_head_shoulders(candles: List[dict], pair: str, tf: str,
             ls, head, rs = recent[i], recent[i+1], recent[i+2]
             if not (head.price < ls.price and head.price < rs.price):
                 continue
-            if abs(ls.price - rs.price) / max(ls.price, 1) > HS_SHOULDER_TOL:
-                continue
             if head.price > min(ls.price, rs.price) * 0.99:
                 continue
             if rs.idx - ls.idx < 8:
@@ -772,7 +853,21 @@ def detect_head_shoulders(candles: List[dict], pair: str, tf: str,
             neckline = (max(p.price for p in highs_ls_head) +
                         max(p.price for p in highs_head_rs)) / 2
 
+            # ATR-relative shoulder tolerance (mirror of the bearish variant)
+            shoulder_tol = HS_SHOULDER_TOL if not TIGHTEN_HS_SHOULDERS else \
+                max(HS_TIGHT_TOL_FLOOR,
+                    HS_TIGHT_ATR_MULT * atr / max(neckline, 1e-12))
+            if abs(ls.price - rs.price) / max(ls.price, 1) > shoulder_tol:
+                continue
+
             if close > neckline * (1 + BREAKOUT_PCT):
+                # Wick-only rejection guard (mirror): the confirming candle
+                # must open at/below the line and close through it upward.
+                if TIGHTEN_HS_SHOULDERS:
+                    cur = candles[-1]
+                    if not (cur['close'] > neckline
+                            and cur['open'] <= neckline * (1 + BREAKOUT_PCT)):
+                        continue
                 depth  = neckline - head.price
                 target = neckline + depth
                 sl     = rs.price - atr * 0.3
@@ -821,6 +916,14 @@ def detect_wedge(candles: List[dict], pair: str, tf: str,
     close  = candles[-1]['close']
     atr    = calc_atr(candles)
     cur    = len(candles) - 1
+
+    # Boundary-touch tightening (same rule as triangles): both converging lines
+    # must each be touched >= BOUNDARY_MIN_TOUCHES times among recent pivots.
+    if TIGHTEN_BOUNDARY_TOUCHES:
+        if (_line_touches(pivot_highs[-8:], res_line, atr) < BOUNDARY_MIN_TOUCHES
+                or _line_touches(pivot_lows[-8:],  sup_line, atr) < BOUNDARY_MIN_TOUCHES):
+            return None
+
     res_now= res_line.price_at(cur)
     sup_now= sup_line.price_at(cur)
     width  = max(res_line.end_idx, sup_line.end_idx) - min(res_line.start_idx, sup_line.start_idx)
@@ -833,8 +936,17 @@ def detect_wedge(candles: List[dict], pair: str, tf: str,
         # Support rises faster than resistance → wedge narrows at top
         if sup_line.slope <= res_line.slope * 0.5:
             return None  # not converging enough
+        if TIGHTEN_WEDGE_BIAS:
+            # Explicit wedge bias: a rising wedge is bearish-only, and the
+            # converging-lines condition must hold in BOTH slope orderings —
+            # support strictly steeper than resistance so the lines converge.
+            if sup_line.slope <= res_line.slope:
+                return None
         # Breakdown below support
         if close < sup_now * (1 - BREAKOUT_PCT):
+            direction = 'SHORT'
+            if TIGHTEN_WEDGE_BIAS and direction != 'SHORT':
+                return None  # rising wedge may only emit SHORT
             height = res_line.price_at(min(res_line.start_idx, sup_line.start_idx)) - \
                      sup_line.price_at(min(res_line.start_idx, sup_line.start_idx))
             target = sup_now - height * 0.8
@@ -846,7 +958,7 @@ def detect_wedge(candles: List[dict], pair: str, tf: str,
 
             score = 75 + (8 if is_volume_spike(candles) else 0)
             return PatternSignal(
-                pattern='Rising Wedge', direction='SHORT',
+                pattern='Rising Wedge', direction=direction,
                 confidence=min(score, 92),
                 entry=close, stop_loss=sl, take_profit=target, risk_reward=rr,
                 reasons=[
@@ -861,7 +973,15 @@ def detect_wedge(candles: List[dict], pair: str, tf: str,
     if res_line.is_falling() and sup_line.is_falling():
         if res_line.slope <= sup_line.slope * 0.5:
             return None
+        if TIGHTEN_WEDGE_BIAS:
+            # Mirror of the rising branch: falling wedge is bullish-only and
+            # resistance must be strictly steeper downward so the lines converge.
+            if res_line.slope >= sup_line.slope:
+                return None
         if close > res_now * (1 + BREAKOUT_PCT):
+            direction = 'LONG'
+            if TIGHTEN_WEDGE_BIAS and direction != 'LONG':
+                return None  # falling wedge may only emit LONG
             height = sup_line.price_at(min(res_line.start_idx, sup_line.start_idx)) - \
                      res_line.price_at(min(res_line.start_idx, sup_line.start_idx))
             target = res_now + abs(height) * 0.8
@@ -873,7 +993,7 @@ def detect_wedge(candles: List[dict], pair: str, tf: str,
 
             score = 75 + (8 if is_volume_spike(candles) else 0)
             return PatternSignal(
-                pattern='Falling Wedge', direction='LONG',
+                pattern='Falling Wedge', direction=direction,
                 confidence=min(score, 92),
                 entry=close, stop_loss=sl, take_profit=target, risk_reward=rr,
                 reasons=[
