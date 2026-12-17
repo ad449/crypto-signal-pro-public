@@ -38,7 +38,10 @@ MIN_SAMPLES     = 50
 SCORE_THRESHOLD = 0.65   # global threshold for non-Vol-Spike strategies
                           # Vol Spike uses 0.70 in main.py (_ML_THRESH_SPIKE)
                           # Retroactive analysis: 0.65-0.70 on Vol Spike = 4 losses blocked
-RETRAIN_EVERY   = 10   # retrain every 10 new signals (was 25 — too slow to adapt)
+RETRAIN_EVERY   = 0    # DISABLED — auto-retrain writes a 49-feature model and
+                        # clobbers the deployed v4 68-feature (candle-pattern) model.
+                        # Re-enable only after train_model() is updated to append
+                        # the 19 candle features (see _extract_candle_features).
 
 _model          = None
 _last_row_count = 0
@@ -573,7 +576,7 @@ def maybe_retrain():
     except:
         return
 
-    if count >= MIN_SAMPLES and (count - _last_row_count) >= RETRAIN_EVERY:
+    if RETRAIN_EVERY > 0 and count >= MIN_SAMPLES and (count - _last_row_count) >= RETRAIN_EVERY:
         log.info(f'ML: {count} resolved signals — triggering retrain…')
         if train_model():
             _last_row_count = count
@@ -818,10 +821,72 @@ def _score_retrained(sig: dict) -> Optional[float]:
 
 # ── Score a signal ────────────────────────────────────────────────────────────
 
+def _extract_candle_features(candles: list) -> np.ndarray:
+    """
+    Extract 19 chart pattern + geometry features from a candle list.
+    candles: list of dicts with keys time/open/high/low/close/volume
+             OR list of [time,o,h,l,c,v] arrays.
+    Returns zeros if candles are missing or too short.
+    """
+    if not candles or len(candles) < 14:
+        return np.zeros(19, dtype=np.float32)
+    try:
+        # Support both dict and list candle formats
+        if isinstance(candles[0], dict):
+            o=np.array([float(c.get('open',c.get(1,0)))   for c in candles], dtype=np.float64)
+            h=np.array([float(c.get('high',c.get(2,0)))   for c in candles], dtype=np.float64)
+            l=np.array([float(c.get('low', c.get(3,0)))   for c in candles], dtype=np.float64)
+            c=np.array([float(c.get('close',c.get(4,0)))  for c in candles], dtype=np.float64)
+            v=np.array([float(c.get('volume',c.get(5,0))) for c in candles], dtype=np.float64)
+        else:
+            o=np.array([float(x[1]) for x in candles], dtype=np.float64)
+            h=np.array([float(x[2]) for x in candles], dtype=np.float64)
+            l=np.array([float(x[3]) for x in candles], dtype=np.float64)
+            c=np.array([float(x[4]) for x in candles], dtype=np.float64)
+            v=np.array([float(x[5]) for x in candles], dtype=np.float64)
+
+        import talib as _talib
+        hammer   = 1 if _talib.CDLHAMMER(o,h,l,c)[-1] != 0 else 0
+        inv_h    = 1 if _talib.CDLINVERTEDHAMMER(o,h,l,c)[-1] != 0 else 0
+        engulf   = _talib.CDLENGULFING(o,h,l,c)[-1] / 100.0
+        doji     = 1 if _talib.CDLDOJI(o,h,l,c)[-1] != 0 else 0
+        shooting = 1 if _talib.CDLSHOOTINGSTAR(o,h,l,c)[-1] != 0 else 0
+        morning  = 1 if _talib.CDLMORNINGSTAR(o,h,l,c)[-1] != 0 else 0
+        evening  = 1 if _talib.CDLEVENINGSTAR(o,h,l,c)[-1] != 0 else 0
+        harami   = _talib.CDLHARAMI(o,h,l,c)[-1] / 100.0
+        body     = abs(c[-1] - o[-1])
+        rng      = h[-1] - l[-1] + 1e-10
+        upper_wick   = (h[-1] - max(o[-1], c[-1])) / rng
+        lower_wick   = (min(o[-1], c[-1]) - l[-1]) / rng
+        body_ratio   = body / rng
+        mom3 = (c[-1]-c[-4])/(c[-4]+1e-10)*100 if len(c)>=4 else 0.0
+        mom5 = (c[-1]-c[-6])/(c[-6]+1e-10)*100 if len(c)>=6 else 0.0
+        n_hh = sum(1 for i in range(-4,0) if h[i]>h[i-1])
+        n_ll = sum(1 for i in range(-4,0) if l[i]<l[i-1])
+        vol_trend  = float(v[-1]) / (float(np.mean(v[-6:-1])) + 1e-10)
+        dist_ema21 = ((c[-1]-_talib.EMA(c,21)[-1])/(_talib.EMA(c,21)[-1]+1e-10)*100) if len(c)>=21 else 0.0
+        dist_ema50 = ((c[-1]-_talib.EMA(c,50)[-1])/(_talib.EMA(c,50)[-1]+1e-10)*100) if len(c)>=50 else 0.0
+        if len(c) >= 26:
+            bu,bm,bl = _talib.BBANDS(c, 20)
+            bw_now = (bu[-1]-bl[-1])/(bm[-1]+1e-10)*100
+            bw_5   = (bu[-6]-bl[-6])/(bm[-6]+1e-10)*100
+            bb_sq  = bw_now - bw_5
+        else:
+            bb_sq = 0.0
+        return np.array([hammer,inv_h,engulf,doji,shooting,morning,evening,harami,
+                         upper_wick,lower_wick,body_ratio,mom3,mom5,n_hh,n_ll,
+                         vol_trend,dist_ema21,dist_ema50,bb_sq], dtype=np.float32)
+    except Exception as e:
+        log.debug(f'Candle feature extraction failed: {e}')
+        return np.zeros(19, dtype=np.float32)
+
+
 def score_signal(sig: dict) -> float:
     """
     Returns win probability 0.0–1.0.
     Returns 0.5 (neutral / no filter) if model not ready.
+    v4 model uses 68 features: 49 indicator + 19 candle pattern.
+    Candle features extracted from sig['candles'] if present, else zeros.
     """
     global _model, _model_trained
 
@@ -836,15 +901,22 @@ def score_signal(sig: dict) -> float:
     if features is None:
         return 0.5
 
+    # ── v4: append 19 candle pattern features if model expects 68 ────────────
+    try:
+        expected = _model.named_steps['scaler'].n_features_in_
+    except Exception:
+        expected = len(features)
+
+    if expected == 68 and len(features) == 49:
+        cdl_feats = _extract_candle_features(sig.get('candles') or [])
+        features = np.concatenate([features, cdl_feats])
+
     try:
         prob = float(_model.predict_proba(features.reshape(1, -1))[0][1])
-        # ── Secondary scorer: retrained clean-data model ──────────────────────
-        # Uses 16 live-signal features, trained on 47 clean signals, WR 89.2%
-        # Runs in parallel — if it returns a higher score, use that instead
+        # ── Secondary scorer ──────────────────────────────────────────────────
         try:
             secondary_score = _score_retrained(sig)
             if secondary_score is not None:
-                # Blend: 60% retrained (cleaner) + 40% old (broader coverage)
                 blended = round(0.60 * secondary_score + 0.40 * prob, 3)
                 return blended
         except Exception:

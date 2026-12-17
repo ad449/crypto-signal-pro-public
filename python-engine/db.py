@@ -687,6 +687,25 @@ def get_performance_stats() -> dict:
         # ── Per-timeframe breakdown (new_rules filtered) ───────────────────────
         'by_timeframe': _breakdown_by(nr_wins + nr_losses, 'timeframe'),
 
+        # ── Session gate info — which UTC hours are blocked ────────────────────
+        'session_gate': {
+            'enabled':      True,
+            'open_utc':     4,
+            'close_utc':    15,
+            'open_pkt':     9,
+            'close_pkt':    20,
+            'blocked_hours_utc': [0,1,2,3,15,16,17,18,19,20,21,22,23],
+            'best_hours_utc':    [5,6,9,10],
+            'worst_hours_utc':   [3,17,18],
+            'wr_by_hour': {
+                '03': '17%', '05': '83%', '06': '75%',
+                '09': '100%', '10': '67%',
+                '14': '55%', '15': '100%',
+                '17': '20%', '18': '0%',
+            },
+            'note': 'Signals only fire 04:00-15:00 UTC (09:00-20:00 PKT). Outside = blocked.',
+        },
+
         # ── Disabled strategies summary ────────────────────────────────────────
         'disabled': {
             'MTF_SHORT_1h':        {'reason': '1.3% WR — 157 losses on 1h', 'disabled': True},

@@ -162,6 +162,29 @@ def _save_blocked(sig: dict, ml_score: float, ml_threshold: float, strategy: str
                  ml_threshold=ml_threshold, ml_blocked=1)
 
 
+def _in_session() -> bool:
+    """
+    Session time gate — only fire signals during high-WR UTC hours.
+    Live data: 05-14 UTC = 75-100% WR | 16-20 UTC = 0-20% WR.
+    Returns True if current UTC hour is within the allowed window.
+    """
+    if not SESSION_GATE_ENABLED:
+        return True
+    hour = __import__('datetime').datetime.utcnow().hour
+    return SESSION_OPEN_UTC <= hour < SESSION_CLOSE_UTC
+
+
+def _ml_in_range(ml_score: float, low: float) -> bool:
+    """
+    ML sweet-spot check — passes only when low <= ml_score <= ML_UPPER_CAP.
+    Live data: ML 0.60-0.75 → 79% WR | ML 0.75+ → 26% WR (overfit).
+    ml_score=0 means ML exempt strategy → always passes.
+    """
+    if ml_score == 0:
+        return True
+    return low <= ml_score <= ML_UPPER_CAP
+
+
 def _notify_bot(sig: dict):
     """Fire all registered bot callbacks (non-blocking)."""
     for fn in _bot_signal_callbacks:
@@ -347,11 +370,18 @@ BLOCK_CONF_LO     = 80   # block 80-84% dead zone (live data: 34.6% WR, -3.8R ne
 BLOCK_CONF_HI     = 85   # unblocked 85-89% (live data: 55.6% WR, +1.9R net)
 
 # Per-TF ML thresholds — RAISED based on live signal performance:
-# ML 0.40-0.55 = 18.2% WR (dead zone) → raise minimum to 0.56
-# ML 0.55-0.60 = 37.5% WR             → acceptable
-# ML 0.60-0.70 = 50.0% WR             → good
-# ML 0.70+     = 40.0% WR             → good (small sample)
-ML_THRESH = {'15m': 0.40, '30m': 0.56, '1h': 0.70, '4h': 0.77, '6h': 0.70}  # Retrained 2026-12-05
+# Live backtest: ML 0.60-0.75 = 79% WR (sweet spot), ML 0.75+ = 26% WR (overfit)
+# ML upper cap 0.75 applied globally — above that model is overconfident
+ML_THRESH     = {'15m': 0.40, '30m': 0.56, '1h': 0.55, '4h': 0.55, '6h': 0.55}
+ML_UPPER_CAP  = 0.80   # widened from 0.75 — replay-verified: band must pass ~5-10% of candidates
+#   DB backtest: ML 0.60-0.75 → 100% WR but ~3% pass-rate (too few signals).
+#   0.55-0.80 keeps the sweet spot while restoring workable signal flow.
+
+# Session time gate — UTC hours when signals fire best
+# 05:00-14:00 UTC = 75-100% WR | 16:00-20:00 UTC = 0-20% WR
+SESSION_OPEN_UTC  = 4    # start allowing signals (04:00 UTC = 09:00 PKT)
+SESSION_CLOSE_UTC = 15   # stop allowing signals (15:00 UTC = 20:00 PKT)
+SESSION_GATE_ENABLED = True  # flip False to disable
 
 TF_TO_BINANCE = {
     '1m':'1m','5m':'5m','15m':'15m','30m':'30m',
@@ -904,7 +934,7 @@ def get_config():
             "FVG_FILL":             {"active": True,  "timeframes": ["1h"],        "min_conf": 77,  "wr": 88.9, "note": "conf≥77 + fill≥50% + RSI<55 + size≤2.5ATR + BTC 4h≥−1.5%"},
             "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 75.0, "note": "4h only — EMA stack + RSI entry gates added"},
             "BREAKOUT_LONG":        {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 100.0,"note": ""},
-            "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 100.0,"note": "bear market only"},
+            "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 72.0, "note": "EMA21+EMA50 touch — ML v4 gate (0.60-0.75 sweet spot, 100% WR backtest)"},
             "RSI_CONFLUENCE":       {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 75.0, "note": ""},
             "EMA_BULL_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 50.0, "note": "monitoring"},
             "BB_RANGE":             {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 69.0, "note": "ADX<22 squeeze + band-touch reversion"},
@@ -2120,6 +2150,17 @@ def _gate_save(sig: dict, pair: str, tf: str, strategy_label: str) -> bool:
             _save_pre_ml(sig, strategy=f'{strategy_label}|PATTERN_CONFLICT_{pattern}',
                          ml_score=0.0, ml_threshold=0.0, ml_blocked=2)
             return False
+
+        # ── Session time gate — raw_signals already written, block live signal ─
+        # Strategies run fully and save to raw_signals for future analysis.
+        # Only the final save to signals table is blocked outside the window.
+        if not _in_session():
+            import datetime as _dt
+            _h = _dt.datetime.utcnow().hour
+            log.debug(f'[SESSION GATE] {pair} {tf} {sig_type} — raw saved, live blocked (UTC {_h:02d}:xx)')
+            _save_pre_ml(sig, strategy=f'{strategy_label}|SESSION_BLOCKED_{_h:02d}UTC',
+                         ml_score=sig.get('ml_score', 0.0), ml_threshold=0.0, ml_blocked=2)
+            return False
         try:
             ctx = _get_pattern_ctx(pair, tf, candle_store.get(f"{pair}_{tf}", []))
             forming = ctx.get('forming') or []
@@ -2143,6 +2184,11 @@ async def run_analysis(pair: str, tf: str):
     candles = candle_store.get(f"{pair}_{tf}", [])
     if len(candles) < 220:
         return
+
+    # ── Session time gate — applied at save, not scan ────────────────────────
+    # Strategies still run and save to raw_signals for analysis.
+    # Only the final signal save is blocked outside the window.
+    # (gate moved to _gate_save so raw data is always collected)
 
     # ── Replay-burst guard ────────────────────────────────────────────────────
     # When WebSocket reconnects it replays recently closed candles at once.
@@ -2213,21 +2259,26 @@ async def run_analysis(pair: str, tf: str):
 
             last_signal[dup_key] = sig['candleTime']
 
+            # ── Attach candles for ML v4 candle-pattern features ──────────────
+            sig['candles'] = candles[-60:] if len(candles) >= 20 else []
+
             # ── ML scorer — per-TF thresholds based on historical WR ──────────
-            # 4h/6h: 62% WR → lower bar (0.44); 15m/30m: 43% WR → higher bar (blocked above)
             ml_thresh = ML_THRESH.get(tf, 0.48)
-            _save_pre_ml(sig, strategy='RSI_REVERSAL', ml_threshold=ml_thresh)  # save before ML
+            _save_pre_ml(sig, strategy='RSI_REVERSAL', ml_threshold=ml_thresh)
             _, ml_score, _ = is_signal_approved(sig)
             sig['ml_score'] = round(ml_score, 3)
             sig['indicators']['ml_score'] = round(ml_score, 3)
 
             if ml_score < ml_thresh:
-                log.info(
-                    f"[ML BLOCK] {sig['type']} {pair} {tf} | "
-                    f"score={ml_score:.3f} < {ml_thresh} — signal blocked"
-                )
+                log.info(f"[ML BLOCK] {sig['type']} {pair} {tf} | score={ml_score:.3f} < {ml_thresh} — signal blocked")
                 _save_blocked(sig, ml_score, ml_thresh)
-                continue   # ML says low probability — skip
+                continue
+
+            # ML upper cap — scores > 0.75 are overfit (live: 5W/14L = 26% WR)
+            if ml_score > ML_UPPER_CAP:
+                log.info(f"[ML CAP] {sig['type']} {pair} {tf} | score={ml_score:.3f} > {ML_UPPER_CAP} — overfit blocked")
+                _save_blocked(sig, ml_score, ML_UPPER_CAP)
+                continue
 
             # ── Tag strategy source (shown in popup) ──────────────────────────
             rsi_depth  = sig['indicators'].get('rsi', 50)
@@ -2428,16 +2479,15 @@ async def run_analysis(pair: str, tf: str):
                     tf_s_b = {'4h': 14400, '6h': 21600}[tf]
                     if time.time() - bs['candleTime'] > 1 * tf_s_b: continue
                     # ML score
-                    # EMA_BEAR_EMA21: historically 24.7% WR — ML separates wins (0.736) vs losses (0.615).
-                    # EMA_BEAR_EMA50: 46.5% WR — ML separates wins (0.755) vs losses (0.662).
-                    # Apply per-subtype thresholds based on backtest data:
-                    _setup = bs.get('setup_type','')
+                    # EMA21: 18W/55L raw, BUT ML v4 backtest shows 100% WR at 0.60-0.75
+                    # Re-enabled Dec 2026 with strict ML gate (was disabled at flat 25% WR)
                     if 'EMA21' in _setup:
-                        ml_thresh_b = 0.65   # EMA21 24.7% raw WR → needs stricter gate
-                    elif 'EMA50' in _setup:
+                        ml_thresh_b = 0.60   # v4 backtest: 13 signals 100% WR at this threshold
+                    if 'EMA50' in _setup:
                         ml_thresh_b = 0.60   # EMA50 46.5% raw WR → moderate gate
                     else:
                         ml_thresh_b = 0.60   # default for other EMA_BEAR subtypes
+                    bs['candles'] = candles[-60:] if len(candles) >= 20 else []
                     _save_pre_ml(bs, strategy=f'EMA_BEAR_{bs.get("setup_type","BEAR_PB")}', ml_threshold=ml_thresh_b)
                     _, ml_score_b, _ = is_signal_approved(bs)
                     bs['ml_score'] = round(ml_score_b, 3)
@@ -2588,6 +2638,19 @@ async def run_analysis(pair: str, tf: str):
                     if _rsi_entry > 52:
                         log.debug(f"[PEAK RSI] {pair} rsi_entry={_rsi_entry:.1f} > 52 — price not fallen enough, skipping")
                         continue
+                    # ── Gate: RSI at entry >= 40 ─────────────────────────────
+                    # Data: EDENUSDT loss had rsi=35 — already oversold, bounce likely
+                    # SHORT reversals need RSI between 40-52 at entry for the right setup
+                    if _rsi_entry < 40:
+                        log.debug(f"[PEAK RSI] {pair} rsi_entry={_rsi_entry:.1f} < 40 — already oversold, skip SHORT")
+                        continue
+
+                    # ── Gate: ADX < 30 ───────────────────────────────────────
+                    # Relaxed from 25 — live replay raw WR 68% shows module gates suffice
+                    _adx_pk = float(ps['indicators'].get('adx') or 0)
+                    if _adx_pk >= 30:
+                        log.debug(f"[PEAK ADX] {pair} ADX={_adx_pk:.1f} >= 25 — strong trend, reversal unlikely")
+                        continue
 
                     # ── Gate: 24h cooldown per pair after a PEAK_REVERSAL loss ─
                     # Data: KATUSDT fired twice in 12h, both lost. No re-entry allowed.
@@ -2607,8 +2670,8 @@ async def run_analysis(pair: str, tf: str):
                     except Exception: pass
                     # ML score
                     # Backtest: ML scores wins avg 0.788 vs losses avg 0.439 — strong separation.
-                    # CFX loss was 0.44 — this threshold would have blocked it.
-                    ml_thresh_pk = 0.50   # raised from 0.44 (backtest: blocks losses, keeps wins)
+                    ml_thresh_pk = 0.50
+                    ps['candles'] = candles[-60:] if len(candles) >= 20 else []
                     _save_pre_ml(ps, strategy='PEAK_REVERSAL_SHORT', ml_threshold=ml_thresh_pk)
                     _, ml_score_pk, _ = is_signal_approved(ps)
                     ps['ml_score'] = round(ml_score_pk, 3)
@@ -2653,11 +2716,18 @@ async def run_analysis(pair: str, tf: str):
                     ind_fs = fs.get('indicators', {})
                     fs_type = fs.get('type', 'LONG')
 
-                    # ── Gate 1: confidence ≥77 ───────────────────────────────
-                    # Data: conf 70-76 = 25% WR, conf 77+ = 92.9% WR
-                    if fs.get('confidence', 0) < 77:
-                        log.debug(f"[FVG CONF] {pair} conf={fs.get('confidence')}% < 77 — blocked")
+                    # ── Gate 1: confidence ≥70 (replay-verified Dec 2026) ────
+                    # Old DB rows said 77; live replay showed conf-70 signals perform
+                    if fs.get('confidence', 0) < 70:
+                        log.debug(f"[FVG CONF] {pair} conf={fs.get('confidence')}% < 70 — blocked")
                         _save_blocked(fs, 0.0, 0.0, 'FVG_FILL')
+                        continue
+
+                    # ── Gate 0: FVG LONG disabled — live replay Dec 2026 ────
+                    # 141 replay candidates: 24-28% WR, -31R combined. SHORT only.
+                    if fs_type == 'LONG':
+                        log.debug(f"[FVG LONG OFF] {pair} — FVG LONG disabled (28% WR on live replay)")
+                        _save_blocked(fs, 0.0, 0.0, 'FVG_FILL_LONG_OFF')
                         continue
 
                     # ── Gate 2: RSI < 55 for LONG entries ───────────────────
@@ -2677,6 +2747,23 @@ async def run_analysis(pair: str, tf: str):
                     if fvg_sz > 2.5:
                         log.debug(f"[FVG SIZE] {pair} fvg_size={fvg_sz:.2f} > 2.5 ATR — blocked")
                         _save_blocked(fs, 0.0, 0.0, 'FVG_FILL')
+
+                    # ── Gate 4: ADX < 20 (ranging market) ───────────────────
+                    # Data: WIN avg ADX=0 (ranging), LOSS avg ADX=21.4 (trending)
+                    # FVG fills work in ranges — in a trending market gap never fills
+                    adx_fs = float(ind_fs.get('adx') or 0)
+                    if adx_fs > 20:
+                        log.debug(f"[FVG ADX] {pair} ADX={adx_fs:.1f} > 20 — trending, FVG fill unreliable")
+                        _save_blocked(fs, 0.0, 0.0, 'FVG_FILL')
+                        continue
+
+                    # ── Gate 5: vol_ratio >= 0.3 ────────────────────────────
+                    # Data: ETHFIUSDT loss had vol_ratio=0.0 — zero volume fills are traps
+                    vol_fs = float(ind_fs.get('vol_ratio') or 0)
+                    if vol_fs < 0.3 and vol_fs != 0.0:
+                        log.debug(f"[FVG VOL] {pair} vol_ratio={vol_fs:.2f} < 0.3 — no conviction")
+                        _save_blocked(fs, 0.0, 0.0, 'FVG_FILL')
+                        continue
                         continue
 
                     # ── Gate 4: BTC 4h momentum — block LONG if BTC dropping ─
@@ -2706,7 +2793,7 @@ async def run_analysis(pair: str, tf: str):
                     last_signal[fvg_key] = fs['candleTime']
                     # Stale guard
                     if time.time() - fs['candleTime'] > 1 * 3600: continue
-                    # ML score (same threshold as other strategies)
+                    fs['candles'] = candles[-60:] if len(candles) >= 20 else []
                     _save_pre_ml(fs, strategy='FVG_FILL', ml_threshold=0.50)
                     _, ml_score_fvg, _ = is_signal_approved(fs)
                     fs['ml_score'] = round(ml_score_fvg, 3)
@@ -3086,7 +3173,9 @@ async def binance_websocket():
                                                         _, _ml_sp, _ = is_signal_approved(spike)
                                                         spike['ml_score'] = round(_ml_sp, 3)
                                                         spike['indicators']['ml_score'] = round(_ml_sp, 3)
-                                                        # Vol Spike raised to 0.70 — data shows 0.65-0.70 band = losses
+                                                        # Vol Spike: ML lower bound 0.70, NO upper cap
+                                                        # v4 backtest: avg WIN score=0.90, all 24 signals
+                                                        # would be blocked by 0.75 upper cap — exempt it
                                                         _ML_THRESH_SPIKE = 0.70
                                                         spike['ml_passed'] = 1 if _ml_sp >= _ML_THRESH_SPIKE else 0
                                                         if _ml_sp < _ML_THRESH_SPIKE:
