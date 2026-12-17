@@ -920,9 +920,16 @@ def get_config():
         # ── ML thresholds ────────────────────────────────────────────────────
         "ml": {
             "threshold":          0.55,   # blended model threshold
-            "threshold_spike":    0.70,   # Vol Spike PUMP — stricter
-            "threshold_fvg":      0.44,   # FVG fill
-            "threshold_ema_pb":   0.56,   # EMA pullback
+            "threshold_spike":    0.70,   # Vol Spike PUMP — advisory while v5 trains
+            "threshold_fvg":      0.55,   # FVG fill — hard band low (band 0.55-0.80)
+            "band_fvg_low":       0.55,   # FVG 1h SHORT hard ML band low
+            "band_fvg_high":      0.80,   # FVG 1h SHORT hard ML band high (overfit cap)
+            "threshold_ema_pb":   0.0,    # EMA pullback — ML advisory while v5 trains
+            "threshold_peak":     0.0,    # Peak reversal — ML advisory while v5 trains
+            "advisory_strategies": ["PEAK_REVERSAL_SHORT", "EMA_BEAR_PB", "EMA_BULL_PB",
+                                    "RSI_CONFLUENCE", "PATTERN", "BB_RANGE",
+                                    "VOLUME_SPIKE_PUMP", "BREAKOUT_LONG",
+                                    "PDH_PDL_REJECTION"],
             "model_samples":      ml.get("training_samples", 0),
             "model_wr":           ml.get("oob_score", 0),
             "model_status":       ml.get("status", "unknown"),
@@ -931,10 +938,10 @@ def get_config():
         # ── Active strategies ────────────────────────────────────────────────
         "strategies": {
             "VOLUME_SPIKE_PUMP":    {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 83.3, "note": "15m only — 5m disabled (0% WR)"},
-            "FVG_FILL":             {"active": True,  "timeframes": ["1h"],        "min_conf": 77,  "wr": 88.9, "note": "conf≥77 + fill≥50% + RSI<55 + size≤2.5ATR + BTC 4h≥−1.5%"},
-            "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 75.0, "note": "4h only — EMA stack + RSI entry gates added"},
+            "FVG_FILL":             {"active": True,  "timeframes": ["1h"],        "min_conf": 70,  "wr": 88.9, "note": "SHORT-only 1h — conf≥70 + fill≥50% + RSI<55 + size≤2.5ATR + hard ML band 0.55-0.80; 4h disabled (raw 41% WR), LONG disabled (24-28% WR)"},
+            "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 75.0, "note": "ML advisory — replay-verified RSI 40-52 / ADX<30 / EMA-stack gates + 24h loss cooldown"},
             "BREAKOUT_LONG":        {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 100.0,"note": ""},
-            "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 72.0, "note": "EMA21+EMA50 touch — ML v4 gate (0.60-0.75 sweet spot, 100% WR backtest)"},
+            "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 72.0, "note": "ML advisory — EMA21/EMA50 touch-reject subtypes on 4h/6h"},
             "RSI_CONFLUENCE":       {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 75.0, "note": ""},
             "EMA_BULL_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 50.0, "note": "monitoring"},
             "BB_RANGE":             {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 69.0, "note": "ADX<22 squeeze + band-touch reversion"},
@@ -2141,6 +2148,9 @@ def _gate_save(sig: dict, pair: str, tf: str, strategy_label: str) -> bool:
     Candle lookup goes through candle_store[f'{pair}_{tf}']; series shorter than
     the detectors' 40-candle window (e.g. freshly bootstrapped 5m streams)
     simply never block — see _pattern_conflict.
+
+    Session time gate removed (FEAT-001): signals save at every UTC hour so
+    raw candidate collection continues around the clock for v5 retraining.
     """
     try:
         sig_type = sig.get('type', '')
@@ -2151,16 +2161,6 @@ def _gate_save(sig: dict, pair: str, tf: str, strategy_label: str) -> bool:
                          ml_score=0.0, ml_threshold=0.0, ml_blocked=2)
             return False
 
-        # ── Session time gate — raw_signals already written, block live signal ─
-        # Strategies run fully and save to raw_signals for future analysis.
-        # Only the final save to signals table is blocked outside the window.
-        if not _in_session():
-            import datetime as _dt
-            _h = _dt.datetime.utcnow().hour
-            log.debug(f'[SESSION GATE] {pair} {tf} {sig_type} — raw saved, live blocked (UTC {_h:02d}:xx)')
-            _save_pre_ml(sig, strategy=f'{strategy_label}|SESSION_BLOCKED_{_h:02d}UTC',
-                         ml_score=sig.get('ml_score', 0.0), ml_threshold=0.0, ml_blocked=2)
-            return False
         try:
             ctx = _get_pattern_ctx(pair, tf, candle_store.get(f"{pair}_{tf}", []))
             forming = ctx.get('forming') or []
@@ -2185,10 +2185,8 @@ async def run_analysis(pair: str, tf: str):
     if len(candles) < 220:
         return
 
-    # ── Session time gate — applied at save, not scan ────────────────────────
-    # Strategies still run and save to raw_signals for analysis.
-    # Only the final signal save is blocked outside the window.
-    # (gate moved to _gate_save so raw data is always collected)
+    # ── Session time gate removed — signals save at every UTC hour ──────────
+    # Strategies run and save raw candidates around the clock for v5 retraining.
 
     # ── Replay-burst guard ────────────────────────────────────────────────────
     # When WebSocket reconnects it replays recently closed candles at once.
@@ -2269,16 +2267,13 @@ async def run_analysis(pair: str, tf: str):
             sig['ml_score'] = round(ml_score, 3)
             sig['indicators']['ml_score'] = round(ml_score, 3)
 
+            # ML advisory while v5 trains — raw_signals still captures every candidate
+            sig['ml_passed'] = 1
             if ml_score < ml_thresh:
-                log.info(f"[ML BLOCK] {sig['type']} {pair} {tf} | score={ml_score:.3f} < {ml_thresh} — signal blocked")
-                _save_blocked(sig, ml_score, ml_thresh)
-                continue
+                log.info(f"[ML ADVISORY] RSI REV {sig['type']} {pair} {tf} | score={ml_score:.3f} < {ml_thresh} — advisory pass")
 
-            # ML upper cap — scores > 0.75 are overfit (live: 5W/14L = 26% WR)
             if ml_score > ML_UPPER_CAP:
-                log.info(f"[ML CAP] {sig['type']} {pair} {tf} | score={ml_score:.3f} > {ML_UPPER_CAP} — overfit blocked")
-                _save_blocked(sig, ml_score, ML_UPPER_CAP)
-                continue
+                log.info(f"[ML ADVISORY] RSI REV {sig['type']} {pair} {tf} | score={ml_score:.3f} > {ML_UPPER_CAP} — advisory pass")
 
             # ── Tag strategy source (shown in popup) ──────────────────────────
             rsi_depth  = sig['indicators'].get('rsi', 50)
@@ -2361,11 +2356,9 @@ async def run_analysis(pair: str, tf: str):
                 pd['ml_score'] = round(ml_score_pat, 3)
                 pd['ml_score'] = round(ml_score_pat, 3)
                 pd['indicators']['ml_score'] = round(ml_score_pat, 3)
-                pd['ml_passed'] = 1 if ml_score_pat >= 0.44 else 0
+                pd['ml_passed'] = 1
                 if ml_score_pat < 0.44:
-                    log.debug(f"[ML BLOCK] PATTERN {pair} {tf} score={ml_score_pat:.3f}")
-                    _save_blocked(pd, ml_score_pat, 0.44, 'PATTERN')
-                    continue
+                    log.info(f"[ML ADVISORY] PATTERN {pair} {tf} score={ml_score_pat:.3f} < 0.44 — advisory pass")
 
                 # Save to DB
                 _gate_save(pd, pair, tf, 'PATTERN')
@@ -2434,11 +2427,10 @@ async def run_analysis(pair: str, tf: str):
                     _, ml_score, _ = is_signal_approved(pb)
                     pb['ml_score'] = round(ml_score, 3)
                     pb['indicators']['ml_score'] = round(ml_score, 3)
-                    pb_ml_thresh = 0.56   # raised from 0.52 — live data: ML 0.50-0.55 = 11.1% WR
+                    pb_ml_thresh = 0.56   # advisory while v5 trains
+                    pb['ml_passed'] = 1
                     if ml_score < pb_ml_thresh:
-                        log.info(f"[ML BLOCK] EMA PB {pair} {tf} score={ml_score:.3f} < {pb_ml_thresh}")
-                        _save_blocked(pb, ml_score, pb_ml_thresh, f'EMA_PULLBACK_{pb.get("setup_type","EMA_PB")}')
-                        continue
+                        log.info(f"[ML ADVISORY] EMA PB {pair} {tf} score={ml_score:.3f} < {pb_ml_thresh} — advisory pass")
 
                     _gate_save(pb, pair, tf, f'EMA_PULLBACK_{setup}')
                     _notify_bot(pb)
@@ -2461,13 +2453,10 @@ async def run_analysis(pair: str, tf: str):
         # Only fires when BTC is bearish AND EMA20 is declining (trending, not ranging)
         if not is_bullish and tf in ('4h', '6h'):
             try:
-                # ── Hour-of-day filter: block 13:00 and 20:00 PKT (live data: 11% WR, 0% WR) ──
-                _pkt_hour = (__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(hours=5)).hour
-                if _pkt_hour in (13, 20):
-                    log.debug(f"[BEAR PB] Hour block: {_pkt_hour}:00 PKT is a losing slot — skipping")
-                    bear_sigs = []
-                else:
-                    bear_sigs = compute_ema_pullback_bear_signals(candles, pair, tf, btc_bearish=True)
+                # Hour-of-day filter removed — raw candidates are gathered at every
+                # UTC hour for v5 retraining; per-hour WR stays visible on the
+                # performance board (db.py session_gate payload unchanged).
+                bear_sigs = compute_ema_pullback_bear_signals(candles, pair, tf, btc_bearish=True)
                 for bs in bear_sigs:
                     if bs.get('confidence', 0) < MIN_CONFIDENCE: continue
                     # Dedup: 6h window
@@ -2478,24 +2467,17 @@ async def run_analysis(pair: str, tf: str):
                     # Stale guard: max 1 candle period
                     tf_s_b = {'4h': 14400, '6h': 21600}[tf]
                     if time.time() - bs['candleTime'] > 1 * tf_s_b: continue
-                    # ML score
-                    # EMA21: 18W/55L raw, BUT ML v4 backtest shows 100% WR at 0.60-0.75
-                    # Re-enabled Dec 2026 with strict ML gate (was disabled at flat 25% WR)
-                    if 'EMA21' in _setup:
-                        ml_thresh_b = 0.60   # v4 backtest: 13 signals 100% WR at this threshold
-                    if 'EMA50' in _setup:
-                        ml_thresh_b = 0.60   # EMA50 46.5% raw WR → moderate gate
-                    else:
-                        ml_thresh_b = 0.60   # default for other EMA_BEAR subtypes
+                    # ML score — advisory while v5 trains (both EMA21/EMA50 subtypes)
+                    _setup = bs.get('setup_type', '')
+                    ml_thresh_b = 0.60
                     bs['candles'] = candles[-60:] if len(candles) >= 20 else []
                     _save_pre_ml(bs, strategy=f'EMA_BEAR_{bs.get("setup_type","BEAR_PB")}', ml_threshold=ml_thresh_b)
                     _, ml_score_b, _ = is_signal_approved(bs)
                     bs['ml_score'] = round(ml_score_b, 3)
                     bs['indicators']['ml_score'] = round(ml_score_b, 3)
+                    bs['ml_passed'] = 1
                     if ml_score_b < ml_thresh_b:
-                        log.info(f"[ML BLOCK] BEAR PB {pair} {tf} score={ml_score_b:.3f}")
-                        _save_blocked(bs, ml_score_b, ml_thresh_b, f'EMA_BEAR_{bs.get("setup_type","BEAR_PB")}')
-                        continue
+                        log.info(f"[ML ADVISORY] BEAR PB {pair} {tf} score={ml_score_b:.3f} < {ml_thresh_b} — advisory pass")
                     bs['indicators']['strategy'] = f'EMA_BEAR_{bs.get("setup_type","BOUNCE")}'
                     bs['indicators']['strategy_reason'] = (
                         f"EMA Bear Pullback — price bounced to EMA21/50 in downtrend ({tf}). "
@@ -2668,7 +2650,7 @@ async def run_analysis(pair: str, tf: str):
                             log.debug(f"[PEAK COOL] {pair} — loss within 24h, skipping re-entry")
                             continue
                     except Exception: pass
-                    # ML score
+                    # ML score — advisory while v5 trains
                     # Backtest: ML scores wins avg 0.788 vs losses avg 0.439 — strong separation.
                     ml_thresh_pk = 0.50
                     ps['candles'] = candles[-60:] if len(candles) >= 20 else []
@@ -2676,17 +2658,16 @@ async def run_analysis(pair: str, tf: str):
                     _, ml_score_pk, _ = is_signal_approved(ps)
                     ps['ml_score'] = round(ml_score_pk, 3)
                     ps['indicators']['ml_score'] = round(ml_score_pk, 3)
+                    ps['ml_passed'] = 1
                     if ml_score_pk < ml_thresh_pk:
-                        log.debug(f"[ML BLOCK] PEAK REV {pair} score={ml_score_pk:.3f}")
-                        _save_blocked(ps, ml_score_pk, ml_thresh_pk, 'PEAK_REVERSAL_SHORT')
-                        continue
+                        log.info(f"[ML ADVISORY] PEAK REV {pair} 4h score={ml_score_pk:.3f} < {ml_thresh_pk} — advisory pass")
                     _gate_save(ps, pair, '4h', 'PEAK_REVERSAL_SHORT')
                     # Update ml_score + ml_passed in DB
                     try:
                         import sqlite3 as _sq3; from pathlib import Path as _P
                         _c = _sq3.connect(str(_P(__file__).parent/'signals.db'))
                         _c.execute("UPDATE signals SET ml_score=?, ml_passed=? WHERE id=?",
-                                   (round(ml_score_pk,4), 1 if ml_score_pk>=ml_thresh_pk else 0, ps['id']))
+                                   (round(ml_score_pk,4), 1, ps['id']))
                         _c.commit(); _c.close()
                     except Exception: pass
                     _notify_bot(ps)
@@ -2704,8 +2685,9 @@ async def run_analysis(pair: str, tf: str):
             except Exception as epk:
                 log.debug(f"Peak reversal error {pair} {tf}: {epk}")
 
-        # ── FVG Fill — 1h (LONG in BULL, SHORT always) ───────────────────────
-        # LONG gated by BTC bull regime — FVG LONGs in BEAR crash immediately
+        # ── FVG Fill — 1h SHORT only ─────────────────────────────────────────
+        # 4h DISABLED — raw FVG on 4h runs 41% WR; the scanner below only runs on 1h.
+        # LONG DISABLED — live replay Dec 2026: 24-28% WR, −31R combined over 141 candidates.
         # SHORT fires freely (bearish FVG fills work in any regime)
         if tf == '1h':
             try:
@@ -2794,13 +2776,15 @@ async def run_analysis(pair: str, tf: str):
                     # Stale guard
                     if time.time() - fs['candleTime'] > 1 * 3600: continue
                     fs['candles'] = candles[-60:] if len(candles) >= 20 else []
-                    _save_pre_ml(fs, strategy='FVG_FILL', ml_threshold=0.50)
+                    _save_pre_ml(fs, strategy='FVG_FILL', ml_threshold=0.55)
                     _, ml_score_fvg, _ = is_signal_approved(fs)
                     fs['ml_score'] = round(ml_score_fvg, 3)
                     fs['indicators']['ml_score'] = round(ml_score_fvg, 3)
-                    if ml_score_fvg < 0.50:
-                        log.debug(f"[ML BLOCK] FVG {pair} score={ml_score_fvg:.3f}")
-                        _save_blocked(fs, ml_score_fvg, 0.50, 'FVG_FILL')
+                    # ML hard band 0.55-0.80 — only remaining hard ML gate in the engine
+                    fs['ml_passed'] = 1 if (0.55 <= ml_score_fvg <= ML_UPPER_CAP) else 0
+                    if not (0.55 <= ml_score_fvg <= ML_UPPER_CAP):
+                        log.debug(f"[ML BLOCK] FVG {pair} score={ml_score_fvg:.3f} outside band 0.55-{ML_UPPER_CAP}")
+                        _save_blocked(fs, ml_score_fvg, 0.55, 'FVG_FILL')
                         continue
                     _gate_save(fs, pair, tf, 'FVG_FILL')
                     # Update ml_score + ml_passed in DB (save_signal doesn't do this yet)
@@ -2809,7 +2793,7 @@ async def run_analysis(pair: str, tf: str):
                         from pathlib import Path as _P
                         _c = _sq3.connect(str(_P(__file__).parent/'signals.db'))
                         _c.execute("UPDATE signals SET ml_score=?, ml_passed=? WHERE id=?",
-                                   (round(ml_score_fvg,4), 1 if ml_score_fvg>=0.44 else 0, fs['id']))
+                                   (round(ml_score_fvg,4), 1 if (0.55 <= ml_score_fvg <= ML_UPPER_CAP) else 0, fs['id']))
                         _c.commit(); _c.close()
                     except Exception: pass
                     _notify_bot(fs)
@@ -3177,27 +3161,25 @@ async def binance_websocket():
                                                         # v4 backtest: avg WIN score=0.90, all 24 signals
                                                         # would be blocked by 0.75 upper cap — exempt it
                                                         _ML_THRESH_SPIKE = 0.70
-                                                        spike['ml_passed'] = 1 if _ml_sp >= _ML_THRESH_SPIKE else 0
+                                                        spike['ml_passed'] = 1
                                                         if _ml_sp < _ML_THRESH_SPIKE:
-                                                            log.debug(
-                                                                f"[ML BLOCK] VOL SPIKE {pair} {tf} "
-                                                                f"score={_ml_sp:.3f} < {_ML_THRESH_SPIKE}"
-                                                            )
-                                                            _save_blocked(spike, _ml_sp, _ML_THRESH_SPIKE, 'VOLUME_SPIKE_PUMP')
-                                                        else:
-                                                            _gate_save(spike, pair, tf, 'VOLUME_SPIKE_PUMP')
-                                                            _notify_bot(spike)
-                                                            _alert_signal(spike, pair, tf)
                                                             log.info(
-                                                                f"[VOL SPIKE] LONG {pair} {tf} | "
-                                                                f"body={spike['indicators']['body_pct']:+.1f}% | "
-                                                                f"vol={spike['indicators']['vol_mult']:.1f}× | "
-                                                                f"ML={_ml_sp:.3f} | "
-                                                                f"conf={spike['confidence']}% | "
-                                                                f"entry=${spike['entry']:.4g} "
-                                                                f"TP=${spike['takeProfit']:.4g} "
-                                                                f"SL=${spike['stopLoss']:.4g}"
+                                                                f"[ML ADVISORY] VOL SPIKE {pair} {tf} "
+                                                                f"score={_ml_sp:.3f} < {_ML_THRESH_SPIKE} — advisory pass"
                                                             )
+                                                        _gate_save(spike, pair, tf, 'VOLUME_SPIKE_PUMP')
+                                                        _notify_bot(spike)
+                                                        _alert_signal(spike, pair, tf)
+                                                        log.info(
+                                                            f"[VOL SPIKE] LONG {pair} {tf} | "
+                                                            f"body={spike['indicators']['body_pct']:+.1f}% | "
+                                                            f"vol={spike['indicators']['vol_mult']:.1f}× | "
+                                                            f"ML={_ml_sp:.3f} | "
+                                                            f"conf={spike['confidence']}% | "
+                                                            f"entry=${spike['entry']:.4g} "
+                                                            f"TP=${spike['takeProfit']:.4g} "
+                                                            f"SL=${spike['stopLoss']:.4g}"
+                                                        )
                                                 else:
                                                     log.debug(
                                                         f"[VOL SPIKE SKIP] {pair} {tf} — BTC regime={_btc_regime} "
@@ -3258,28 +3240,26 @@ async def binance_websocket():
                                                         bk['ml_score'] = round(_ml_bk, 3)
                                                         bk['indicators']['ml_score'] = round(_ml_bk, 3)
                                                         _ML_THRESH_BK = 0.65
-                                                        bk['ml_passed'] = 1 if _ml_bk >= _ML_THRESH_BK else 0
+                                                        bk['ml_passed'] = 1
                                                         if _ml_bk < _ML_THRESH_BK:
-                                                            log.debug(
-                                                                f"[ML BLOCK] BK LONG {pair} "
-                                                                f"score={_ml_bk:.3f} < {_ML_THRESH_BK}"
-                                                            )
-                                                            _save_blocked(bk, _ml_bk, _ML_THRESH_BK, 'BREAKOUT_LONG')
-                                                        else:
-                                                            _gate_save(bk, pair, '15m', 'BREAKOUT_LONG')
-                                                            _notify_bot(bk)
-                                                            _alert_signal(bk, pair, '15m')
                                                             log.info(
-                                                                f"[BK LONG] {pair} 15m | "
-                                                                f"brk={bk['indicators']['breakout_pct']:+.2f}% | "
-                                                                f"vol={bk['indicators']['vol_mult']:.1f}× | "
-                                                                f"RSI={bk['indicators']['rsi']:.0f} | "
-                                                                f"ML={_ml_bk:.3f} | "
-                                                                f"conf={bk['confidence']}% | "
-                                                                f"entry=${bk['entry']:.4g} "
-                                                                f"TP=${bk['takeProfit']:.4g} "
-                                                                f"SL=${bk['stopLoss']:.4g}"
+                                                                f"[ML ADVISORY] BK LONG {pair} "
+                                                                f"score={_ml_bk:.3f} < {_ML_THRESH_BK} — advisory pass"
                                                             )
+                                                        _gate_save(bk, pair, '15m', 'BREAKOUT_LONG')
+                                                        _notify_bot(bk)
+                                                        _alert_signal(bk, pair, '15m')
+                                                        log.info(
+                                                            f"[BK LONG] {pair} 15m | "
+                                                            f"brk={bk['indicators']['breakout_pct']:+.2f}% | "
+                                                            f"vol={bk['indicators']['vol_mult']:.1f}× | "
+                                                            f"RSI={bk['indicators']['rsi']:.0f} | "
+                                                            f"ML={_ml_bk:.3f} | "
+                                                            f"conf={bk['confidence']}% | "
+                                                            f"entry=${bk['entry']:.4g} "
+                                                            f"TP=${bk['takeProfit']:.4g} "
+                                                            f"SL=${bk['stopLoss']:.4g}"
+                                                        )
                                                 else:
                                                     log.debug(
                                                         f"[BK LONG SKIP] {pair} — BTC regime={_btc_regime} "
@@ -3320,29 +3300,27 @@ async def binance_websocket():
                                                         pdh_sig['ml_score'] = round(_ml_pdh, 3)
                                                         pdh_sig['indicators']['ml_score'] = round(_ml_pdh, 3)
                                                         _ML_THRESH_PDH = 0.65
-                                                        pdh_sig['ml_passed'] = 1 if _ml_pdh >= _ML_THRESH_PDH else 0
+                                                        pdh_sig['ml_passed'] = 1
                                                         if _ml_pdh < _ML_THRESH_PDH:
-                                                            log.debug(
-                                                                f"[ML BLOCK] PDH/PDL {pair} {tf} "
-                                                                f"score={_ml_pdh:.3f} < {_ML_THRESH_PDH}"
-                                                            )
-                                                            _save_blocked(pdh_sig, _ml_pdh, _ML_THRESH_PDH, 'PDH_PDL_REJECTION')
-                                                        else:
-                                                            _gate_save(pdh_sig, pair, tf, 'PDH_PDL_REJECTION')
-                                                            _notify_bot(pdh_sig)
-                                                            _alert_signal(pdh_sig, pair, tf)
                                                             log.info(
-                                                                f"[PDH/PDL] {pdh_sig['type']} {pair} {tf} | "
-                                                                f"level=${pdh_sig['indicators']['level_price']:.6g} "
-                                                                f"({pdh_sig['indicators']['level_label']}) | "
-                                                                f"dist={pdh_sig['indicators']['dist_to_level']:+.2f}% | "
-                                                                f"body={pdh_sig['indicators']['body_pct']:.1f}% | "
-                                                                f"ML={_ml_pdh:.3f} | "
-                                                                f"conf={pdh_sig['confidence']}% | "
-                                                                f"entry=${pdh_sig['entry']:.4g} "
-                                                                f"TP=${pdh_sig['takeProfit']:.4g} "
-                                                                f"SL=${pdh_sig['stopLoss']:.4g}"
+                                                                f"[ML ADVISORY] PDH/PDL {pair} {tf} "
+                                                                f"score={_ml_pdh:.3f} < {_ML_THRESH_PDH} — advisory pass"
                                                             )
+                                                        _gate_save(pdh_sig, pair, tf, 'PDH_PDL_REJECTION')
+                                                        _notify_bot(pdh_sig)
+                                                        _alert_signal(pdh_sig, pair, tf)
+                                                        log.info(
+                                                            f"[PDH/PDL] {pdh_sig['type']} {pair} {tf} | "
+                                                            f"level=${pdh_sig['indicators']['level_price']:.6g} "
+                                                            f"({pdh_sig['indicators']['level_label']}) | "
+                                                            f"dist={pdh_sig['indicators']['dist_to_level']:+.2f}% | "
+                                                            f"body={pdh_sig['indicators']['body_pct']:.1f}% | "
+                                                            f"ML={_ml_pdh:.3f} | "
+                                                            f"conf={pdh_sig['confidence']}% | "
+                                                            f"entry=${pdh_sig['entry']:.4g} "
+                                                            f"TP=${pdh_sig['takeProfit']:.4g} "
+                                                            f"SL=${pdh_sig['stopLoss']:.4g}"
+                                                        )
                                             except Exception as _pdhe:
                                                 log.debug(f"PDH/PDL error {pair}: {_pdhe}")
 
