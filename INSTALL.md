@@ -1,275 +1,286 @@
-# Crypto Signal Pro — Fresh Machine Install Guide
+# Crypto Signal Pro — Installation Guide
+# Tell Kiro: "install crypto signal pro" and it will do everything
 
-This guide sets up the complete system on a new Linux machine via SSH.
-No API keys from the original machine are transferred — you configure your own.
-
----
-
-## 1. System Requirements
-
-- Linux (Debian/Ubuntu/Kali) with sudo access
-- 2+ GB RAM
-- Stable internet connection
-- Python 3.11+
-- Node.js 18+
+This file is a Kiro instruction file. When you open this project in Kiro and say
+"install crypto signal pro" Kiro reads this file and runs every step automatically.
 
 ---
 
-## 2. Install System Dependencies
+## What gets installed
+- Python engine (FastAPI signal scanner, 300+ Binance pairs)
+- ML v5 model (trained fresh on your machine)
+- Firefox extension (auto-installed on all Firefox profiles)
+- Two systemd services (engine + AI watchdog)
+- Telegram bot configuration
+
+---
+
+## Prerequisites (Kiro will check and install these)
+
+Operating system: Ubuntu 22.04+ / Debian 12+ / Kali Linux
+Required packages: python3.11+, pip, nodejs 18+, npm, git, firefox
+
+---
+
+## Step 1 — System packages
 
 ```bash
-sudo apt update && sudo apt upgrade -y
+sudo apt update
+sudo apt install -y python3 python3-pip python3-venv nodejs npm git firefox-esr \
+  libta-lib-dev build-essential curl wget
+```
 
-# Python
-sudo apt install -y python3 python3-pip python3-venv
-
-# Node.js 18 (if not installed)
-curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
-sudo apt install -y nodejs
-
-# TA-Lib C library (required for technical indicators)
-sudo apt install -y build-essential wget
-cd /tmp
+TA-Lib system library is required before pip install. If libta-lib-dev is not in apt:
+```bash
 wget http://prdownloads.sourceforge.net/ta-lib/ta-lib-0.4.0-src.tar.gz
-tar xzf ta-lib-0.4.0-src.tar.gz
-cd ta-lib && ./configure --prefix=/usr && make && sudo make install
-sudo ldconfig
-cd ~
-
-# Git
-sudo apt install -y git
+tar -xzf ta-lib-0.4.0-src.tar.gz
+cd ta-lib && ./configure --prefix=/usr && make && sudo make install && cd ..
 ```
 
 ---
 
-## 3. Clone the Repository
+## Step 2 — Clone the repository
 
 ```bash
-git clone https://github.com/ad449/crypto-signal-pro-public.git crypto-signal-pro
+cd ~
+git clone https://github.com/ad449/crypto-signal-pro.git
 cd crypto-signal-pro
 ```
 
 ---
 
-## 4. Install Python Dependencies
+## Step 3 — Python dependencies
 
 ```bash
 cd python-engine
 pip3 install -r requirements.txt
 ```
 
-Verify TA-Lib works:
+If TA-Lib pip install fails on first try:
 ```bash
-python3 -c "import talib; print('TA-Lib OK')"
+pip3 install --global-option=build_ext --global-option="-I/usr/include" TA-Lib==0.4.28
 ```
 
 ---
 
-## 5. Configure API Keys
+## Step 4 — Configuration
 
-Create each config file (never commit these — they are gitignored):
-
-### Binance API (`python-engine/bot_config.json`)
+Copy the example config and fill in your keys:
 ```bash
-cat > python-engine/bot_config.json << 'EOF'
-{
-  "api_key": "YOUR_BINANCE_API_KEY",
-  "api_secret": "YOUR_BINANCE_API_SECRET",
-  "telegram": {
-    "enabled": true,
-    "token": "YOUR_TELEGRAM_BOT_TOKEN",
-    "chat_id": "YOUR_TELEGRAM_CHAT_ID"
-  },
-  "paper_mode": true,
-  "leverage": 10,
-  "margin_usdt": 10
-}
-EOF
+cp bot_config.example.json bot_config.json
 ```
 
-> **Binance API key requirements:**
-> - Futures trading enabled
-> - IP restriction: add this machine's IP (`curl ifconfig.me`)
-> - Permissions: Futures Read + Trade (NOT Withdrawals)
+Edit bot_config.json and set:
+- `telegram.token` — your Telegram bot token (from @BotFather)
+- `telegram.chat_id` — your Telegram chat/channel ID
+- `telegram.enabled` — true or false
 
-### Gemini AI Key (`python-engine/ai_config.json`)
+For AI watchdog (optional):
 ```bash
-cat > python-engine/ai_config.json << 'EOF'
-{
-  "gemini_api_key": "YOUR_GEMINI_API_KEY",
-  "model": "gemini-3.5-flash"
-}
-EOF
-chmod 600 python-engine/ai_config.json
+cp ai_config.example.json ai_config.json
 ```
-
-> Get a free Gemini key (no credit card): https://aistudio.google.com/apikey
+Set `gemini_api_key` — get free key from https://aistudio.google.com
 
 ---
 
-## 6. Install systemd Services
+## Step 5 — Train the ML model
+
+This runs the full ML v5 training pipeline on your machine.
+It fetches candle data from Binance (~30-60 minutes first run, instant on reruns).
 
 ```bash
-# Copy service files
-sudo cp python-engine/crypto-signal-engine.service    /etc/systemd/system/
-sudo cp python-engine/crypto-signal-guard.service     /etc/systemd/system/
+cd ~/crypto-signal-pro/python-engine
 
-# Create the AI watchdog service
-sudo tee /etc/systemd/system/crypto-signal-ai-watch.service << 'EOF'
-[Unit]
-Description=Crypto Signal Pro — AI Watchdog (Gemini)
-After=network.target crypto-signal-engine.service
-Wants=crypto-signal-engine.service
+# Step 5a: Backfill outcome labels on historical candle data
+python3 backfill_candidate_outcomes.py
 
-[Service]
-Type=simple
-User=YOUR_USERNAME
-WorkingDirectory=/PATH/TO/crypto-signal-pro/python-engine
-ExecStart=/usr/bin/python3 /PATH/TO/crypto-signal-pro/python-engine/ai_watchdog.py
-Restart=on-failure
-RestartSec=60
-StandardOutput=journal
-StandardError=journal
+# Step 5b: Train ML v5 walk-forward model (68 features)
+python3 train_ml_v5.py
+```
 
-[Install]
-WantedBy=multi-user.target
-EOF
+Expected output from train_ml_v5.py:
+```
+Pool: 1099 rows (661W/453L)
+Walk-forward AUC: 0.58
+Chosen band: [0.65, 0.70]
+Model saved: ml_model_v5.pkl
+```
 
-# Edit paths in service files to match this machine
-# Replace /media/adveeha/ad2/extention with your actual path
-sudo sed -i 's|/media/adveeha/ad2/extention|/PATH/TO/crypto-signal-pro|g' \
-  /etc/systemd/system/crypto-signal-engine.service \
-  /etc/systemd/system/crypto-signal-guard.service
+The trained model is saved as `ml_model.pkl` and loaded automatically by the engine.
 
+---
+
+## Step 6 — Install systemd services
+
+Update the service files with your actual username and install path:
+
+```bash
+# Replace 'adveeha' with your Linux username
+# Replace '/home/adveeha/crypto-signal-pro' with your actual path
+USERNAME=$(whoami)
+INSTALL_PATH="$HOME/crypto-signal-pro"
+
+sed -i "s|adveeha|$USERNAME|g" python-engine/crypto-signal-engine.service
+sed -i "s|/media/adveeha/ad2/extention|$INSTALL_PATH|g" python-engine/crypto-signal-engine.service
+
+sudo cp python-engine/crypto-signal-engine.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable crypto-signal-engine
-sudo systemctl enable crypto-signal-ai-watch
+sudo systemctl enable crypto-signal-engine.service
+sudo systemctl start crypto-signal-engine.service
+
+# Verify it started
+sudo systemctl status crypto-signal-engine.service
+```
+
+Check it is running:
+```bash
+curl -s http://localhost:8732/health
+# Should return: {"status":"ok","pairs_monitored":318,...}
 ```
 
 ---
 
-## 7. Build the Firefox Extension
+## Step 7 — Build the Firefox extension
 
 ```bash
-# Back in the project root
+cd ~/crypto-signal-pro
 npm install
 npm run build
 ```
 
-The built extension is in `dist/`. Load it in Firefox:
-1. Open `about:debugging`
-2. Click "This Firefox"
-3. Click "Load Temporary Add-on"
-4. Select `dist/manifest.json`
-
 ---
 
-## 8. Start the Engine
+## Step 8 — Install extension on all Firefox profiles
 
 ```bash
-sudo systemctl start crypto-signal-engine
-sudo systemctl start crypto-signal-ai-watch
+# Package the extension
+npx web-ext build --source-dir dist --artifacts-dir dist/web-ext-artifacts --overwrite-dest
 
-# Check status
-systemctl status crypto-signal-engine
-curl http://localhost:8732/health
+# Find all Firefox profiles
+PROFILES=$(find ~/.mozilla/firefox -name "*.default*" -o -name "*.esr" 2>/dev/null | xargs -I{} dirname {} 2>/dev/null | sort -u)
+
+# Install to each profile
+for profile in ~/.mozilla/firefox/*/; do
+  if [ -d "${profile}extensions" ] || ls "${profile}"extensions/*.xpi 2>/dev/null; then
+    cp dist/web-ext-artifacts/*.xpi "${profile}extensions/crypto-signal-pro@extension.xpi"
+    echo "Installed to: $profile"
+  fi
+done
+
+# If profiles/extensions dir doesn't exist yet, create it
+mkdir -p ~/.mozilla/firefox/*.default*/extensions/ 2>/dev/null
+cp dist/web-ext-artifacts/*.xpi ~/.mozilla/firefox/*.default*/extensions/crypto-signal-pro@extension.xpi 2>/dev/null || true
+cp dist/web-ext-artifacts/*.xpi ~/.mozilla/firefox/*.esr*/extensions/crypto-signal-pro@extension.xpi 2>/dev/null || true
+
+echo "Extension installed. Restart Firefox to activate."
 ```
 
 ---
 
-## 9. Verify Everything Works
+## Step 9 — Verify everything works
 
 ```bash
 # Engine health
-curl -s http://localhost:8732/health | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'Engine: {d[\"status\"]} | Pairs: {d[\"pairs_monitored\"]} | Mode: {d[\"active_mode\"]}')"
+curl -s http://localhost:8732/health | python3 -c "import sys,json; d=json.load(sys.stdin); print('Engine:', d['status'], '| Pairs:', d['pairs_monitored'])"
 
 # Performance board
-curl -s http://localhost:8732/performance | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'WR: {d[\"win_rate\"]}% | Signals: {d[\"total\"]}')"
+curl -s http://localhost:8732/performance | python3 -c "import sys,json; d=json.load(sys.stdin); print('WR:', d['win_rate'], '% | Signals:', d['wins'], 'W/', d['losses'], 'L')"
 
-# AI watchdog
-curl -s http://localhost:8732/ai-status | python3 -c "import sys,json; d=json.load(sys.stdin); print(f'AI: {d[\"regime\"]} — {d[\"summary\"]}')"
-
-# Signal chart (open in browser)
-echo "Open: http://localhost:8732/chart"
-echo "Open: http://localhost:8732/plan"
+# Open chart
+echo "Open Firefox and go to: http://localhost:8732/chart"
+echo "Open performance board: http://localhost:8732/performance (or click the extension)"
 ```
 
 ---
 
-## 10. Set Paper Mode → Live (when ready)
+## Kiro automation prompt
 
-Edit `python-engine/bot_config.json`:
-```json
-{
-  "paper_mode": false
-}
-```
-Then restart: `sudo systemctl restart crypto-signal-engine`
+If you are using Kiro IDE, say exactly:
 
----
+> "Install Crypto Signal Pro using INSTALL.md"
 
-## File Structure
-
-```
-crypto-signal-pro/
-├── python-engine/          # Signal engine (FastAPI + strategies)
-│   ├── main.py             # Core engine
-│   ├── ml_scorer.py        # ML signal filter
-│   ├── strategy_*.py       # Individual strategies
-│   ├── db.py               # Database layer
-│   ├── ai_watchdog.py      # Gemini AI monitor
-│   ├── chart.html          # Live chart page
-│   ├── plan.html           # Trading plan page
-│   ├── requirements.txt    # Python deps
-│   ├── bot_config.json     # ← YOU CREATE THIS (gitignored)
-│   └── ai_config.json      # ← YOU CREATE THIS (gitignored)
-├── src/                    # Firefox extension source
-│   └── popup/              # React popup UI
-├── dist/                   # Built extension (load in Firefox)
-└── INSTALL.md              # This file
-```
-
----
-
-## Active Strategies
-
-| Strategy | WR | Timeframe | Notes |
-|---|---|---|---|
-| FVG_FILL | 88.9% | 1h | conf≥77, fill≥50%, RSI<55, BTC gate |
-| VOLUME_SPIKE_PUMP | 83.3% | 15m | bull mode only |
-| BREAKOUT_LONG | 100% | 15m | bull mode only |
-| EMA_BEAR_PB | 100% | 4h/6h | bear mode only |
-| PEAK_REVERSAL_SHORT | 75% | 4h | 24h cooldown |
-| RSI_CONFLUENCE | 75% | 4h/6h | bear mode |
-
-## Disabled Strategies
-
-| Strategy | Reason |
-|---|---|
-| MTF_SHORT 1h | 1.3% WR (157 losses) |
-| VOLUME_SPIKE_DUMP | 0% WR |
-| PUMP_EXHAUSTION_SHORT | 0W/6L lifetime |
+Kiro will:
+1. Read this file
+2. Run every step in order
+3. Ask for your Telegram token and Gemini API key
+4. Train the ML model (~45 minutes)
+5. Install the Firefox extension on all profiles
+6. Start the engine service
+7. Report the health check result
 
 ---
 
 ## Troubleshooting
 
-**TA-Lib install fails:**
+**Engine won't start:**
 ```bash
-sudo apt install -y libta-lib-dev
-pip3 install ta-lib
+journalctl -u crypto-signal-engine.service -n 50 --no-pager
 ```
 
-**Engine won't start — check logs:**
+**TA-Lib import error:**
 ```bash
-journalctl -u crypto-signal-engine -n 30 --no-pager
+sudo ldconfig
+pip3 uninstall TA-Lib && pip3 install TA-Lib==0.4.28
 ```
 
-**BTC trend shows OFFLINE FALLBACK:**
-- Engine can't reach Binance REST API
-- Check network: `curl https://api.binance.com/api/v3/ping`
-- May need a proxy if Binance is blocked in your region
+**Extension not showing in Firefox:**
+- Go to about:addons in Firefox
+- Look for "Crypto Signal Pro"
+- If not there: about:debugging → Load Temporary Add-on → select dist/manifest.json
 
-**Extension not updating:**
-- Reload via `about:debugging` → find extension → Reload
-- Or reinstall from `dist/manifest.json`
+**ML model not training (too few samples):**
+- The backfill script needs Binance candle data
+- If Binance is blocked in your region, use a VPN then run step 5 again
+- Minimum 300 labeled rows needed; with fresh install it may take 1-2 weeks of live signals
+
+**Port 8732 already in use:**
+```bash
+sudo fuser -k 8732/tcp
+sudo systemctl restart crypto-signal-engine.service
+```
+
+---
+
+## File structure after install
+
+```
+crypto-signal-pro/
+├── python-engine/
+│   ├── main.py                  # Core engine (FastAPI)
+│   ├── ml_scorer.py             # ML v5 scorer (68 features)
+│   ├── ml_model.pkl             # Trained model (created by train_ml_v5.py)
+│   ├── signals.db               # SQLite database (created on first run)
+│   ├── strategy_*.py            # All strategy modules
+│   ├── train_ml_v5.py           # ML trainer
+│   ├── backfill_candidate_outcomes.py  # Labels training data
+│   ├── bot_config.json          # Your config (Telegram keys)
+│   └── ai_config.json           # Gemini AI key (optional)
+├── src/                         # Extension source (TypeScript/React)
+├── dist/                        # Built extension (created by npm run build)
+├── scripts/                     # Utility scripts
+└── mt5/                         # MetaTrader 5 Expert Advisor
+    ├── CSP_Engine.mq5
+    └── CSP_Engine.set
+```
+
+---
+
+## Active strategies after install
+
+| Strategy | Timeframe | Type | WR (backtest) |
+|---|---|---|---|
+| VOLUME_SPIKE_PUMP | 15m | LONG | 79% |
+| FVG_FILL | 1h | SHORT | 58% (95% at ML band) |
+| EMA_BEAR_EMA50 | 4h/6h | SHORT | 67% |
+| PEAK_REVERSAL_SHORT | 4h | SHORT | 72% |
+| TREND_RIDER | 15m/1h | LONG | 59% |
+| GOLD_EMA | 4h | LONG/SHORT | XAUUSDT only |
+
+---
+
+## Support
+
+Telegram signals channel: configure in bot_config.json
+Performance board: http://localhost:8732/performance
+Live chart: http://localhost:8732/chart
+Engine health: http://localhost:8732/health

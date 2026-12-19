@@ -1,0 +1,42 @@
+{
+  "_comment": "Crypto Signal Pro \u2014 Auto Trading Bot Config",
+  "_note": "paper_mode=true = no real orders | false = LIVE TRADING",
+  "binance": {
+    "api_key": "YOUR_API_KEY_HERE",
+    "api_secret": "YOUR_API_SECRET_HERE",
+    "testnet": false
+  },
+  "telegram": {
+    "_setup": [
+      "Step 1: Message @BotFather on Telegram \u2192 /newbot \u2192 copy the token below",
+      "Step 2: Add your bot to a channel as Admin, or just DM it",
+      "Step 3: Send any message to the channel, then open:",
+      "  https://api.telegram.org/bot{YOUR_TOKEN}/getUpdates",
+      "  Look for 'chat': {'id': -100xxxxxxxxxx} \u2014 that is your chat_id",
+      "Step 4: Set enabled: true \u2014 signals start flowing immediately",
+      "Proxy: if Telegram is blocked, set proxy to socks5://127.0.0.1:9050 (Tor) or your VPN proxy"
+    ],
+    "token": "YOUR_TOKEN_HERE",
+    "chat_id": "YOUR_CHAT_ID_HERE",
+    "enabled": true,
+    "proxy": ""
+  },
+  "plan": {
+    "capital": 65.0,
+    "risk_pct": 0.02,
+    "leverage": 5,
+    "margin_type": "ISOLATED",
+    "min_confidence": "YOUR_MIN_CONFIDENCE_HERE",
+    "min_tiers": [
+      "SILVER",
+      "GOLDEN"
+    ],
+    "max_trades_day": 5,
+    "max_daily_loss": 2.0,
+    "cooldown_hours": 4,
+    "trade_24_7": true,
+    "_sizing_note": "2% risk | 5x leverage | $10/trade | max $2 daily loss"
+  },
+  "paper_mode": true,
+  "log_file": "bot_trades.log"
+}
