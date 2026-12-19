@@ -177,4 +177,3 @@ def compute_trend_rider_signals(candles, pair, timeframe, btc_bullish=True):
 
 def clear_cooldowns():
     _last_bar.clear()
-c
