@@ -2478,6 +2478,12 @@ async def run_analysis(pair: str, tf: str):
                 if f'🟠 Strategy: Pattern ({psig.pattern})' not in pd['reasons']:
                     pd['reasons'].insert(0, f'🟠 Strategy: Pattern ({psig.pattern}) — {tf} breakout')
 
+                # PATTERN_BULL_FLAG disabled — live data: 1W/5L = 16.7% WR, -0.75R avg
+                # Too many false breakouts in choppy market; re-enable after 20+ sample retest
+                if psig.pattern.upper().replace(' ', '_') == 'BULL_FLAG':
+                    log.debug(f'[PAT DISABLED] {pair} {tf} Bull Flag — 16.7% WR live, disabled Dec 2026')
+                    continue
+
                 # Apply same confidence dead-zone block as RSI signals
                 # 80-85% dead zone proven by live data: 34.6% WR, -3.8R net
                 pat_conf = pd.get('confidence', 0)
@@ -2621,9 +2627,10 @@ async def run_analysis(pair: str, tf: str):
                     _, ml_score_b, _ = is_signal_approved(bs)
                     bs['ml_score'] = round(ml_score_b, 3)
                     bs['indicators']['ml_score'] = round(ml_score_b, 3)
-                    bs['ml_passed'] = 1
-                    if ml_score_b < ml_thresh_b:
-                        log.info(f"[ML ADVISORY] BEAR PB {pair} {tf} score={ml_score_b:.3f} < {ml_thresh_b} — advisory pass")
+                    bs['ml_passed'] = 1 if ml_score_b >= ml_thresh_b else 0
+                    if not bs['ml_passed']:
+                        log.info(f"[ML BLOCK] BEAR PB {pair} {tf} score={ml_score_b:.3f} < {ml_thresh_b} — blocked")
+                        continue
                     bs['indicators']['strategy'] = f'EMA_BEAR_{bs.get("setup_type","BOUNCE")}'
                     bs['indicators']['strategy_reason'] = (
                         f"EMA Bear Pullback — price bounced to EMA21/50 in downtrend ({tf}). "
@@ -2841,7 +2848,10 @@ async def run_analysis(pair: str, tf: str):
         # Backtest 30 pairs: 61W/42L = 59% WR, +98.3R, +0.95R/signal
         # 24h per-pair cooldown prevents bootstrap flooding (was the flood bug)
         # BTC bull regime required
-        if tf in ('15m', '1h', '4h') and is_bullish:
+        # UTC 09-12 block: live data shows 23 losses at 09:00, 10 at 10:00, 5 at 11:00
+        # London open volatility — price whipsaws kill 15m setups in that window
+        _tr_hour_utc = __import__('datetime').datetime.utcnow().hour
+        if tf in ('15m', '1h', '4h') and is_bullish and not (9 <= _tr_hour_utc < 12):
             try:
                 tr_sigs = compute_trend_rider_signals(candles, pair, tf, btc_bullish=is_bullish)
                 for ts in tr_sigs:
