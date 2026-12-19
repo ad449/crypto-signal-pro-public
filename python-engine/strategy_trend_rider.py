@@ -1,12 +1,17 @@
 # strategy_trend_rider.py -- Trend Continuation LONG
 # Setup A: Golden Cross EMA21>EMA50 on 1h/4h + volume spike
 # Setup B: EMA21 bounce on 15m (65% WR confirmed in replay)
+# Setup C: EMA21 bounce on 5m  (59.5% WR backtest Dec 2026, 22W/15L)
+#          conf>=80 = 65.6% WR | conf>=85 = 90.9% WR (11 trades)
+#          ML advisory only — no 5m training data yet; retrain after 50+ live signals
+#          Block UTC 18-20 — backtest showed 0W/4L in that window (NY close)
 import uuid, time
 import numpy as np
 import talib
+from datetime import datetime, timezone
 
 ALLOWED_TF_CROSS  = {'1h', '4h'}
-ALLOWED_TF_BOUNCE = {'15m'}
+ALLOWED_TF_BOUNCE = {'15m', '5m'}
 ATR_SL_MULT   = 2.0
 DEFAULT_RR    = 2.3
 MIN_RR        = 1.5
@@ -33,7 +38,11 @@ RSI_MAX_BOUNCE   = 65
 # vs base rate 17W/52L 24.6% — slope<0.5 contributed heavily to losses
 # Raising from 0.30 → 0.50 blocks weak-trend setups that drag WR down
 SLOPE_MIN        = 0.50
-MIN_CONF_BOUNCE  = 75   # conf<75 = 0% WR on all 18 signals in that bucket
+MIN_CONF_BOUNCE  = 75   # conf<75 = 0% WR on all 18 signals in that bucket (15m)
+# 5m-specific gates (backtest Dec 14-19, 20 pairs)
+# conf>=80 = 65.6% WR | conf>=85 = 90.9% WR | UTC 18-20 = 0W/4L → blocked
+MIN_CONF_5M      = 80   # tighter than 15m — 5m noise requires higher bar
+BLOCK_HOURS_5M   = {18, 19, 20}  # UTC — NY close volatility kills 5m setups
 EXCLUDED = {'RLUSDUSDT','USD1USDT','TUSDUSDT','USDPUSDT','SUSDUSDT','DAIUSDT',
             'FDUSDUSDT','BUSDUSDT','EURUSDT','GBPUSDT','PAXGUSDT','XAUTUSDT',
             'UUSDT','USDCUSDT','PYUSDUSDT'}
@@ -146,7 +155,7 @@ def compute_trend_rider_signals(candles, pair, timeframe, btc_bullish=True):
                      'macd': mh > 0, 'vol_ratio': round(volumes[i]/max(vol_avg,1),1)})]
 
     # --- Setup B: 15m EMA21 Bounce ---
-    if timeframe in ALLOWED_TF_BOUNCE:
+    if timeframe == '15m':
         if not (e7 > e21 > e50): return []
         if adx < ADX_MIN_BOUNCE: return []
         if i < 5 or np.isnan(ema21[i-5]): return []
@@ -170,6 +179,41 @@ def compute_trend_rider_signals(candles, pair, timeframe, btc_bullish=True):
                 'EMA21_BOUNCE_15M',
                 [f'15m EMA21 bounce | ADX={adx:.0f} Slope={slope:.2f}% RSI={rsi:.0f}',
                  f'R:R 1:{rr} | Trail from +{TRAIL_ACTIVATE_R}R'],
+                {'rsi': round(rsi,1), 'adx': round(adx,1), 'emaStack': 'Full Bull 7>21>50',
+                 'macd': mh > 0, 'slope': round(slope,3)})]
+
+    # --- Setup C: 5m EMA21 Bounce ---
+    # Backtest Dec 14-19, 20 pairs: 22W/15L = 59.5% WR (ungated)
+    # conf>=80 = 65.6% WR | conf>=85 = 90.9% WR (11 trades)
+    # UTC 18-20 blocked: 0W/4L in backtest (NY close whipsaw)
+    # ML advisory only — no 5m training data yet; retrain after 50+ live signals
+    if timeframe == '5m':
+        _hour_utc = datetime.now(tz=timezone.utc).hour
+        if _hour_utc in BLOCK_HOURS_5M:
+            return []
+        if not (e7 > e21 > e50): return []
+        if adx < ADX_MIN_BOUNCE: return []
+        if i < 5 or np.isnan(ema21[i-5]): return []
+        slope = (e21 - float(ema21[i-5])) / float(ema21[i-5]) * 100
+        if not (SLOPE_MIN <= slope <= 3.0): return []
+        if not (RSI_MIN_BOUNCE <= rsi <= RSI_MAX_BOUNCE): return []
+        if not (low_i <= e21 * (1 + EMA21_TOUCH_PCT) and close > e21): return []
+        if e200 > 0 and close < e200 * 0.99: return []
+        sl, tp, rr = make_levels(close)
+        if rr >= MIN_RR and sl < close < tp:
+            score = 65
+            if adx >= 30:    score += 5
+            if slope >= 0.5: score += 5
+            if mh > 0:       score += 5
+            if volumes[i] > vol_avg * 1.3: score += 5
+            # Tighter gate for 5m — noise is higher than 15m
+            if score < MIN_CONF_5M:
+                return []
+            _last_bar[f'tr_{pair}'] = ct
+            return [_build_sig(pair, timeframe, close, sl, tp, rr, ct, score,
+                'EMA21_BOUNCE_5M',
+                [f'5m EMA21 bounce | ADX={adx:.0f} Slope={slope:.2f}% RSI={rsi:.0f}',
+                 f'R:R 1:{rr} | Trail from +{TRAIL_ACTIVATE_R}R | ML advisory'],
                 {'rsi': round(rsi,1), 'adx': round(adx,1), 'emaStack': 'Full Bull 7>21>50',
                  'macd': mh > 0, 'slope': round(slope,3)})]
     return []

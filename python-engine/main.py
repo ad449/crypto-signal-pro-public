@@ -2850,7 +2850,7 @@ async def run_analysis(pair: str, tf: str):
         # BTC bull regime required
         # Gate: slope≥0.5 + conf≥75 enforced inside strategy_trend_rider.py
         # Backtest Dec 2026: 8W/3L 72.7% with those gates (vs 17W/52L 24.6% ungated)
-        if tf in ('15m', '1h', '4h') and is_bullish:
+        if tf in ('5m', '15m', '1h', '4h') and is_bullish:
             try:
                 tr_sigs = compute_trend_rider_signals(candles, pair, tf, btc_bullish=is_bullish)
                 for ts in tr_sigs:
@@ -2858,7 +2858,7 @@ async def run_analysis(pair: str, tf: str):
                     tr_key = f"tr_{pair}_{tf}_{ts['candleTime'] // (6*3600)}"
                     if tr_key in last_signal: continue
                     last_signal[tr_key] = ts['candleTime']
-                    tf_s = {'15m':900,'1h':3600,'4h':14400}.get(tf, 3600)
+                    tf_s = {'5m':300,'15m':900,'1h':3600,'4h':14400}.get(tf, 900)
                     if time.time() - ts['candleTime'] > 2 * tf_s: continue
                     ts['candles'] = candles[-60:]
                     setup_lbl = f"TREND_RIDER_{ts['indicators'].get('setup_type','')}"
@@ -2866,10 +2866,17 @@ async def run_analysis(pair: str, tf: str):
                     _, ml_score_tr, _ = is_signal_approved(ts)
                     ts['ml_score'] = round(ml_score_tr, 3)
                     ts['indicators']['ml_score'] = round(ml_score_tr, 3)
-                    ts['ml_passed'] = 1 if (0.55 <= ml_score_tr <= ML_UPPER_CAP) else 0
-                    if not ts['ml_passed']:
-                        log.info(f"[ML BLOCK] TREND RIDER {pair} {tf} score={ml_score_tr:.3f} outside [0.55,{ML_UPPER_CAP}] — blocked")
-                        continue
+                    # 5m is ML advisory — no training data yet, hard gate would block everything
+                    # 15m/1h/4h use hard gate 0.55-0.80 (retrained Dec 19, clean separation)
+                    if tf == '5m':
+                        ts['ml_passed'] = 1
+                        if ml_score_tr < 0.44:
+                            log.info(f"[ML ADVISORY] TR 5m {pair} score={ml_score_tr:.3f} — advisory pass (no 5m training data yet)")
+                    else:
+                        ts['ml_passed'] = 1 if (0.55 <= ml_score_tr <= ML_UPPER_CAP) else 0
+                        if not ts['ml_passed']:
+                            log.info(f"[ML BLOCK] TREND RIDER {pair} {tf} score={ml_score_tr:.3f} outside [0.55,{ML_UPPER_CAP}] — blocked")
+                            continue
                     _gate_save(ts, pair, tf, setup_lbl)
                     _notify_bot(ts)
                     _alert_signal(ts, pair, tf)
