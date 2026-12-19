@@ -155,7 +155,13 @@ def compute_trend_rider_signals(candles, pair, timeframe, btc_bullish=True):
                      'macd': mh > 0, 'vol_ratio': round(volumes[i]/max(vol_avg,1),1)})]
 
     # --- Setup B: 15m EMA21 Bounce ---
+    # UTC 09-12 blocked (PKT 14-17) — London close volatility
+    # Live data: 41 of 57 losses on Dec 19 came from this 3h window
+    # slope+conf gates don't help — price whipsaws regardless of setup quality
     if timeframe == '15m':
+        _hour_utc_15m = datetime.now(tz=timezone.utc).hour
+        if 9 <= _hour_utc_15m < 12:
+            return []
         if not (e7 > e21 > e50): return []
         if adx < ADX_MIN_BOUNCE: return []
         if i < 5 or np.isnan(ema21[i-5]): return []
