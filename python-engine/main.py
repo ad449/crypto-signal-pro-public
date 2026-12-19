@@ -2853,11 +2853,14 @@ async def run_analysis(pair: str, tf: str):
                     if time.time() - ts['candleTime'] > 2 * tf_s: continue
                     ts['candles'] = candles[-60:]
                     setup_lbl = f"TREND_RIDER_{ts['indicators'].get('setup_type','')}"
-                    _save_pre_ml(ts, strategy=setup_lbl, ml_threshold=0.0, candles=candles[-60:])
+                    _save_pre_ml(ts, strategy=setup_lbl, ml_threshold=0.55, candles=candles[-60:])
                     _, ml_score_tr, _ = is_signal_approved(ts)
                     ts['ml_score'] = round(ml_score_tr, 3)
                     ts['indicators']['ml_score'] = round(ml_score_tr, 3)
-                    ts['ml_passed'] = 1
+                    ts['ml_passed'] = 1 if (0.55 <= ml_score_tr <= ML_UPPER_CAP) else 0
+                    if not ts['ml_passed']:
+                        log.info(f"[ML BLOCK] TREND RIDER {pair} {tf} score={ml_score_tr:.3f} outside [0.55,{ML_UPPER_CAP}] — blocked")
+                        continue
                     _gate_save(ts, pair, tf, setup_lbl)
                     _notify_bot(ts)
                     _alert_signal(ts, pair, tf)
