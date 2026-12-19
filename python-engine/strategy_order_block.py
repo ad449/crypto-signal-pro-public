@@ -54,6 +54,9 @@ TRAIL_DISTANCE_R = 0.5
 
 SWING_LOOKBACK  = 20      # bars to find swing high/low for BOS detection
 OB_LOOKBACK     = 30      # max bars back to find the OB candle
+OB_MAX_AGE      = 40      # bars since BOS — raised from 25 (BOS can precede entry by many bars)
+MIN_OB_SCORE    = 30      # lowered from 35 — SOL 62.5% WR even with lower scores
+MIN_ADX         = 18      # lowered from 22 — ADX gate was blocking 0 signals anyway
 DISP_ATR_MULT   = 1.5     # displacement: BOS candle body must be > 1.5×ATR
 
 
@@ -327,6 +330,22 @@ def compute_order_block_signals(candles: list, pair: str, timeframe: str,
         ob_high = ob['ob_high']
         ob_low  = ob['ob_low']
         ob_type = ob['type']
+        ob_age  = i - ob['bos_bar']   # bars since the BOS that created this OB
+
+        # ── NEW GATE 1: OB freshness — skip stale OBs ───────────────────────
+        # Backtest finding: old OBs (>25 bars) have poor WR — market context changed
+        if ob_age > OB_MAX_AGE:
+            continue
+
+        # ── NEW GATE 2: Minimum OB quality score ────────────────────────────
+        # Backtest finding: score<35 OBs cause most losses
+        if ob['score'] < MIN_OB_SCORE:
+            continue
+
+        # ── NEW GATE 3: ADX must show some directionality ───────────────────
+        # Backtest finding: flat markets (ADX<22) make OBs unreliable
+        if cur_adx < MIN_ADX:
+            continue
 
         # ── LONG signal: bullish OB ───────────────────────────────────────────
         if ob_type == 'bull':
@@ -373,8 +392,8 @@ def compute_order_block_signals(candles: list, pair: str, timeframe: str,
             elif cur_rsi > 70:
                 continue   # overbought — skip
 
-            # Minimum score gate
-            if score < 25:
+            # Minimum score gate (already filtered by MIN_OB_SCORE above, this adds per-signal bonuses)
+            if score < MIN_OB_SCORE:
                 continue
 
             # ── Risk management ───────────────────────────────────────────────

@@ -1,0 +1,174 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// CryptoSignal Pro — Engine Signals (port of our Python engine's proven rules)
+// v1.1 — Pine v6 fixes: hour(time,"UTC+5"), valid format strings, int sentinels.
+
+//@version=6
+indicator("CryptoSignal Pro — Engine Signals", overlay=true, max_lines_count=60, max_labels_count=60)
+
+// ───────────────────────── INPUTS ─────────────────────────
+g1 = "1 · EMA Pullback (core strategy)"
+useEma  = input.bool(true,  "Enable EMA Pullback signals",      group=g1)
+rsiLo   = input.int(40,     "RSI entry low",   minval=20, maxval=60, group=g1)
+rsiHi   = input.int(52,     "RSI entry high",  minval=35, maxval=70, group=g1)
+adxMin  = input.float(18,   "Min ADX (trend)", minval=5,  maxval=50, group=g1)
+slopePct= input.float(0.3,  "EMA20 slope % over 5 bars", minval=0.05, maxval=3.0, step=0.05, group=g1)
+
+g2 = "2 · Peak Reversal (exhaustion short)"
+usePeak = input.bool(true,  "Enable Peak Reversal SHORT",       group=g2)
+peakDrop= input.float(12,   "Min drop from peak %", minval=3,  maxval=50, group=g2)
+peakRsi = input.float(62,   "Peak RSI min (at the top)", minval=50, maxval=90, group=g2)
+
+g3 = "3 · Volume Spike (momentum long)"
+useVol  = input.bool(true,  "Enable Volume Spike LONG",         group=g3)
+bodyMin = input.float(2.5,  "Min candle body %",   minval=0.5, maxval=10, group=g3)
+bodyMax = input.float(10,   "Max candle body % (blow-off cap)", minval=3, maxval=25, group=g3)
+volMult = input.float(7,    "Volume × 20-bar avg", minval=2,   maxval=60, group=g3)
+
+g4 = "4 · Risk model"
+atrLen  = input.int(14,     "ATR length", group=g4)
+slMult  = input.float(1.5,  "SL = × ATR",        minval=0.5, maxval=4, step=0.1, group=g4)
+rrTgt   = input.float(2.3,  "TP = × SL distance",minval=1.0, maxval=5, step=0.1, group=g4)
+trailR  = input.float(0.8,  "Trail activates at +R", minval=0.3, maxval=2, step=0.1, group=g4)
+
+g5 = "5 · Session gate (PKT hours)"
+useSess = input.bool(true,  "Only signal inside session", group=g5)
+sessOpen  = input.int(9,    "Session open (PKT hour)",  minval=0, maxval=23, group=g5)
+sessClose = input.int(20,   "Session close (PKT hour)", minval=1, maxval=23, group=g5)
+
+g6 = "6 · Display"
+showEmas   = input.bool(true, "Show EMAs", group=g6)
+showLvls   = input.bool(true, "Show SL/TP/trail lines on signal", group=g6)
+showPanel  = input.bool(true, "Show stats panel", group=g6)
+
+// ───────────────────────── CORE ─────────────────────────
+ema7   = ta.ema(close, 7)
+ema20  = ta.ema(close, 20)
+ema21  = ta.ema(close, 21)
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+rsi    = ta.rsi(close, 14)
+atr    = ta.atr(atrLen)
+[diP, diM, adx] = ta.dmi(14, 14)
+[macdL, sigL, hist] = ta.macd(close, 12, 26, 9)
+
+ema20slope = 100 * (ema20 - ema20[5]) / ema20[5]
+bearStack  = ema7 < ema21 and ema21 < ema50
+bullStack  = ema7 > ema21 and ema21 > ema50
+rsiZone    = rsi >= rsiLo and rsi <= rsiHi
+trendOK    = adx >= adxMin
+
+touchedE21Bear = high >= ema21 * 0.988 and close < ema21
+touchedE50Bear = high >= ema50 * 0.980 and close < ema50
+touchedE21Bull = low  <= ema21 * 1.012 and close > ema21
+touchedE50Bull = low  <= ema50 * 1.020 and close > ema50
+
+// Session gate — chart-hour-independent: PKT = UTC+5
+hourPKT    = hour(time, "UTC+5")
+inSession  = not useSess or (hourPKT >= sessOpen and hourPKT < sessClose)
+
+// ── Signal 1: EMA Bear Pullback SHORT ──
+sigBearEma = useEma and inSession and bearStack and trendOK and rsiZone and
+             ema20slope <= -slopePct and ema20slope >= -2.5 and
+             (touchedE21Bear or touchedE50Bear) and hist < 0 and close < open
+
+// ── Signal 2: EMA Bull Pullback LONG ──
+sigBullEma = useEma and inSession and bullStack and trendOK and
+             rsi >= 38 and rsi <= 58 and
+             ema20slope >= slopePct and ema20slope <= 2.5 and
+             (touchedE21Bull or touchedE50Bull) and hist > 0 and close > open
+
+// ── Signal 3: Peak Reversal SHORT (exhaustion confirmed) ──
+peakHi     = ta.highest(high, 10)
+dropPct    = 100 * (peakHi - close) / peakHi
+prevWick   = 100 * (high[1] - math.max(open[1], close[1])) / high[1]
+rsiPeak10  = ta.highest(rsi, 10)
+notFullBull = not (ema7 > ema21 and ema21 > ema50 and ema50 > ema200)
+sigPeak = usePeak and inSession and dropPct >= peakDrop and rsiPeak10 >= peakRsi and
+          rsi <= rsiHi and rsi >= 35 and notFullBull and close < open and adx < 30
+
+// ── Signal 4: Volume Spike LONG (momentum continuation) ──
+bodyPct  = 100 * math.abs(close - open) / open
+volAvg20 = ta.sma(volume, 20)
+sigVolSpike = useVol and inSession and bodyPct >= bodyMin and bodyPct <= bodyMax and
+              volume >= volAvg20 * volMult and close > open and rsi >= 45 and rsi <= 75
+
+sigShort = sigBearEma or sigPeak
+sigLong  = sigBullEma or sigVolSpike
+
+// ───────────────────────── RISK LEVELS ─────────────────────────
+var float slLvl    = na
+var float tpLvl    = na
+var float trailLvl = na
+var float entryPx  = na
+var int   sigDir   = 0      // 0 none, 1 long, -1 short
+var int   sigBar   = -1
+
+newLongAllowed  = sigDir == 0 or (bar_index - sigBar) > 3
+newShortAllowed = sigDir == 0 or (bar_index - sigBar) > 3
+
+if sigLong and newLongAllowed
+    sigDir    := 1
+    entryPx   := close
+    slLvl     := close - atr * slMult
+    tpLvl     := close + atr * slMult * rrTgt
+    trailLvl  := close + atr * slMult * trailR
+    sigBar    := bar_index
+if sigShort and newShortAllowed
+    sigDir    := -1
+    entryPx   := close
+    slLvl     := close + atr * slMult
+    tpLvl     := close - atr * slMult * rrTgt
+    trailLvl  := close - atr * slMult * trailR
+    sigBar    := bar_index
+
+plotshape(sigLong  and barstate.isconfirmed, title="LONG",  style=shape.triangleup,   location=location.belowbar, color=#26a69a, size=size.small, text="LONG")
+plotshape(sigShort and barstate.isconfirmed, title="SHORT", style=shape.triangledown, location=location.abovebar, color=#ef5350, size=size.small, text="SHORT")
+
+plot(showEmas ? ema21  : na, "EMA21",  color=#ff9800, linewidth=1)
+plot(showEmas ? ema50  : na, "EMA50",  color=#2196f3, linewidth=1)
+plot(showEmas ? ema200 : na, "EMA200", color=#9c27b0, linewidth=1)
+
+plot(showLvls ? entryPx  : na, "Entry", color=#58a6ff, style=plot.style_linebr, linewidth=2)
+plot(showLvls ? slLvl    : na, "SL",    color=color.red,   style=plot.style_linebr, linewidth=2)
+plot(showLvls ? tpLvl    : na, "TP",    color=color.green, style=plot.style_linebr, linewidth=2)
+plot(showLvls ? trailLvl : na, "Trail", color=color.yellow, style=plot.style_linebr, linewidth=1)
+
+// ───────────────────────── STATS PANEL ─────────────────────────
+var int   wins   = 0
+var int   losses = 0
+var float totR   = 0.0
+
+if sigDir != 0 and bar_index > sigBar
+    slHit = sigDir == 1 ? close <= slLvl : close >= slLvl
+    tpHit = sigDir == 1 ? high >= tpLvl : low <= tpLvl
+    if tpHit
+        wins += 1
+        totR += rrTgt
+        sigDir := 0
+    else if slHit
+        losses += 1
+        totR -= 1
+        sigDir := 0
+
+var table panel = table.new(position.top_right, 2, 6, border_width=1)
+if showPanel and barstate.islast
+    resolved = wins + losses
+    wr = resolved > 0 ? 100.0 * wins / resolved : 0.0
+    table.cell(panel, 0, 0, "CryptoSignal Pro", bgcolor=color.new(#161b22, 0), text_color=color.new(#e6edf3, 0))
+    table.cell(panel, 1, 0, syminfo.ticker,     bgcolor=color.new(#161b22, 0), text_color=color.new(#e6edf3, 0))
+    table.cell(panel, 0, 1, "Signals (resolved)", text_color=color.new(#8b949e, 0))
+    table.cell(panel, 1, 1, str.tostring(resolved), text_color=color.new(#e6edf3, 0))
+    table.cell(panel, 0, 2, "Wins / Losses", text_color=color.new(#8b949e, 0))
+    table.cell(panel, 1, 2, str.tostring(wins) + " / " + str.tostring(losses), text_color=color.new(#e6edf3, 0))
+    table.cell(panel, 0, 3, "Win rate", text_color=color.new(#8b949e, 0))
+    table.cell(panel, 1, 3, str.tostring(wr, "#.#") + "%", text_color=wr >= 55 ? color.new(#3fb950, 0) : color.new(#f85149, 0))
+    table.cell(panel, 0, 4, "Total R", text_color=color.new(#8b949e, 0))
+    table.cell(panel, 1, 4, (totR >= 0 ? "+" : "") + str.tostring(totR, "#.##") + "R", text_color=totR >= 0 ? color.new(#3fb950, 0) : color.new(#f85149, 0))
+    table.cell(panel, 0, 5, "Session (PKT)", text_color=color.new(#8b949e, 0))
+    table.cell(panel, 1, 5, inSession ? "OPEN" : "BLOCKED", text_color=inSession ? color.new(#3fb950, 0) : color.new(#f85149, 0))
+
+// ───────────────────────── ALERTS ─────────────────────────
+alertcondition(sigLong,     "CSP Long",              "CryptoSignal Pro LONG on {{ticker}} @ {{close}}")
+alertcondition(sigShort,    "CSP Short",             "CryptoSignal Pro SHORT on {{ticker}} @ {{close}}")
+alertcondition(sigVolSpike, "CSP Vol Spike Long",    "Vol Spike LONG on {{ticker}} @ {{close}}")
+alertcondition(sigPeak,     "CSP Peak Reversal Short", "Peak Reversal SHORT on {{ticker}} @ {{close}}")

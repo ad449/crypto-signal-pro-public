@@ -1,0 +1,128 @@
+// CSP Engine - CryptoSignal Pro signals (Pine v5, ASCII-only for max compatibility)
+//@version=5
+indicator("CSP Engine Signals", overlay=true)
+
+// 1 - EMA Pullback
+useEma    = input.bool(true, "Enable EMA Pullback")
+rsiLo     = input.int(40, "RSI low",  minval=20, maxval=60)
+rsiHi     = input.int(52, "RSI high", minval=35, maxval=70)
+adxMin    = input.float(18.0, "Min ADX", minval=5, maxval=50)
+slopePct  = input.float(0.3, "EMA20 slope pct over 5 bars", minval=0.05, maxval=3.0, step=0.05)
+
+// 2 - Peak Reversal
+usePeak   = input.bool(true, "Enable Peak Reversal SHORT")
+peakDrop  = input.float(12.0, "Min drop from peak pct", minval=3, maxval=50)
+peakRsi   = input.float(62.0, "Peak RSI min", minval=50, maxval=90)
+
+// 3 - Volume Spike
+useVol    = input.bool(true, "Enable Volume Spike LONG")
+bodyMin   = input.float(2.5, "Min body pct", minval=0.5, maxval=10)
+bodyMax   = input.float(10.0, "Max body pct", minval=3, maxval=25)
+volMult   = input.float(7.0, "Volume x 20-bar avg", minval=2, maxval=60)
+
+// 4 - Risk model
+atrLen    = input.int(14, "ATR length")
+slMult    = input.float(1.5, "SL = x ATR", minval=0.5, maxval=4, step=0.1)
+rrTgt     = input.float(2.3, "TP = x SL distance", minval=1.0, maxval=5, step=0.1)
+
+// 5 - Session gate (chart timezone)
+useSess   = input.bool(true, "Only signal inside session")
+sessOpen  = input.int(9, "Session open hour", minval=0, maxval=23)
+sessClose = input.int(20, "Session close hour", minval=1, maxval=23)
+
+// 6 - Display
+showEmas  = input.bool(true, "Show EMAs")
+showLvls  = input.bool(true, "Show entry/SL/TP lines")
+
+ema7   = ta.ema(close, 7)
+ema20  = ta.ema(close, 20)
+ema21  = ta.ema(close, 21)
+ema50  = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+rsi    = ta.rsi(close, 14)
+atr    = ta.atr(atrLen)
+adx    = ta.dmi(14, 14)[2]
+hist   = ta.macd(close, 12, 26, 9)[2]
+
+slope20 = 100.0 * (ema20 - ema20[5]) / ema20[5]
+bearStack = ema7 < ema21 and ema21 < ema50
+bullStack = ema7 > ema21 and ema21 > ema50
+inSess = not useSess or (hour >= sessOpen and hour < sessClose)
+
+t21B = high >= ema21 * 0.988 and close < ema21
+t50B = high >= ema50 * 0.980 and close < ema50
+t21L = low  <= ema21 * 1.012 and close > ema21
+t50L = low  <= ema50 * 1.020 and close > ema50
+
+sigBear = useEma and inSess and bearStack and adx >= adxMin and
+          rsi >= rsiLo and rsi <= rsiHi and
+          slope20 <= -slopePct and slope20 >= -2.5 and
+          (t21B or t50B) and hist < 0 and close < open
+
+sigBull = useEma and inSess and bullStack and adx >= adxMin and
+          rsi >= 38 and rsi <= 58 and
+          slope20 >= slopePct and slope20 <= 2.5 and
+          (t21L or t50L) and hist > 0 and close > open
+
+peakHi = ta.highest(high, 10)
+dropPct = 100.0 * (peakHi - close) / peakHi
+rsiPeak10 = ta.highest(rsi, 10)
+notFullBull = not (ema7 > ema21 and ema21 > ema50 and ema50 > ema200)
+sigPeak = usePeak and inSess and dropPct >= peakDrop and rsiPeak10 >= peakRsi and
+          rsi <= rsiHi and rsi >= 35 and notFullBull and close < open and adx < 30
+
+bodyPct = 100.0 * math.abs(close - open) / open
+volAvg = ta.sma(volume, 20)
+sigVol = useVol and inSess and bodyPct >= bodyMin and bodyPct <= bodyMax and
+         volume >= volAvg * volMult and close > open and rsi >= 45 and rsi <= 75
+
+sigShort = sigBear or sigPeak
+sigLong  = sigBull or sigVol
+
+var float entryPx = na
+var float slPx = na
+var float tpPx = na
+var int dir = 0
+
+if sigLong and (dir == 0 or bar_index - nz(sigBar[1]) > 3)
+    dir := 1
+    entryPx := close
+    slPx := close - atr * slMult
+    tpPx := close + atr * slMult * rrTgt
+if sigShort and (dir == 0 or bar_index - nz(sigBar[1]) > 3)
+    dir := -1
+    entryPx := close
+    slPx := close + atr * slMult
+    tpPx := close - atr * slMult * rrTgt
+sigBar = sigLong or sigShort ? bar_index : sigBar[1]
+
+plotshape(sigLong  and barstate.isconfirmed, title="LONG",  style=shape.triangleup,   location=location.belowbar, color=color.new(#26a69a, 0), size=size.small, text="LONG")
+plotshape(sigShort and barstate.isconfirmed, title="SHORT", style=shape.triangledown, location=location.abovebar, color=color.new(#ef5350, 0), size=size.small, text="SHORT")
+
+plot(showEmas ? ema21  : na, "EMA21",  color=color.new(#ff9800, 0), linewidth=1)
+plot(showEmas ? ema50  : na, "EMA50",  color=color.new(#2196f3, 0), linewidth=1)
+plot(showEmas ? ema200 : na, "EMA200", color=color.new(#9c27b0, 0), linewidth=1)
+
+plot(showLvls ? entryPx : na, "Entry", color=color.new(#58a6ff, 0), style=plot.style_linebr, linewidth=2)
+plot(showLvls ? slPx     : na, "SL",    color=color.new(#ef5350, 0), style=plot.style_linebr, linewidth=2)
+plot(showLvls ? tpPx     : na, "TP",    color=color.new(#26a69a, 0), style=plot.style_linebr, linewidth=2)
+
+var int wins = 0
+var int losses = 0
+var float totR = 0.0
+if dir != 0 and bar_index > nz(sigBar[1])
+    slHit = dir == 1 ? close <= slPx : close >= slPx
+    tpHit = dir == 1 ? high >= tpPx : low <= tpPx
+    if tpHit
+        wins := wins + 1
+        totR := totR + rrTgt
+        dir := 0
+    else if slHit
+        losses := losses + 1
+        totR := totR - 1
+        dir := 0
+
+alertcondition(sigLong,  "CSP Long",  "CSP LONG {{ticker}} @ {{close}}")
+alertcondition(sigShort, "CSP Short", "CSP SHORT {{ticker}} @ {{close}}")
+alertcondition(sigVol,   "CSP Vol Spike Long", "CSP Vol Spike LONG {{ticker}} @ {{close}}")
+alertcondition(sigPeak,  "CSP Peak Reversal Short", "CSP Peak SHORT {{ticker}} @ {{close}}")

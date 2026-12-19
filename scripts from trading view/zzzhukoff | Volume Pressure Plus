@@ -1,0 +1,436 @@
+//@version=6
+// =====================================================================
+// zzzhukoff | Volume Pressure Plus (non-repainting)
+//  - BUY / SELL arrow labels (green = BUY, red = SELL). Big label = reversal signal,
+//    smaller label with stars = price-action signal that passed the quality filter.
+//  - Last-trade model: entry, stop loss and take profits (1:1 / 1:2 / 1:3 by default)
+//    drawn on the chart and listed in the panel with price, distance in pips/points
+//    and status, plus position size for a given dollar risk.
+//  - Hit-rate statistics of past signals with expectancy before and after spread.
+//  - Panel is always in the top-right corner.
+// Signals are produced ONLY on confirmed (closed) bars. The optional higher-timeframe
+// filter uses the last CLOSED higher-timeframe bar, so nothing repaints.
+// Model notes: entry at the signal bar close; if stop and target are inside one bar the
+// stop is assumed first; volume on spot forex/gold is TICK volume.
+// For education only. Not financial advice.
+// =====================================================================
+indicator("zzzhukoff | Volume Pressure Plus", shorttitle="zzzhukoff VP+", overlay=true, max_lines_count=100, max_labels_count=500, max_boxes_count=100)
+
+// ------------------------------- INPUTS ------------------------------
+gM = "1. Pressure model"
+pMode   = input.string("Hybrid", "Volume split method", options=["Close location", "Candle direction", "Hybrid"], group=gM, tooltip="Close location: volume is split by where the bar closed inside its range. Candle direction: whole volume goes to the bar's color. Hybrid: average of both.")
+pLen    = input.int(8, "Pressure period (bars)", minval=2, maxval=200, group=gM)
+pSmooth = input.int(1, "Extra smoothing (EMA length, 1 = off)", minval=1, maxval=50, group=gM)
+
+gS = "2. Signals and arrows"
+showArrows   = input.bool(true, "Show arrows", group=gS)
+sigSource    = input.string("Both", "Signal source", options=["Both", "Reversal only", "Price action only"], group=gS)
+arrowSizeRev = input.string("huge", "Arrow size: reversal signals", options=["tiny", "small", "normal", "large", "huge"], group=gS)
+arrowSizePA  = input.string("large", "Arrow size: price-action signals", options=["tiny", "small", "normal", "large", "huge"], group=gS)
+showText     = input.bool(true, "Text on arrows (BUY / SELL)", group=gS)
+showStars    = input.bool(true, "Quality stars on price-action arrows", group=gS)
+colBuy       = input.color(#00C853, "BUY color (green)", group=gS)
+colSell      = input.color(#FF1744, "SELL color (red)", group=gS)
+cooldown     = input.int(5, "Minimum bars between signals", minval=0, maxval=200, group=gS)
+alternate    = input.bool(true, "Alternate BUY / SELL (no two in a row)", group=gS)
+
+gR = "3. Reversal signals"
+extLevel   = input.float(58.0, "Exhaustion level (%)", minval=51.0, maxval=95.0, step=1.0, group=gR, tooltip="The opposite side must have reached this pressure within the look-back window.")
+flipLevel  = input.float(50.0, "Flip level (%)", minval=30.0, maxval=70.0, step=1.0, group=gR, tooltip="BUY power must cross this level (up for BUY, down for SELL) to trigger the signal.")
+extLook    = input.int(6, "Exhaustion look-back (bars)", minval=1, maxval=50, group=gR)
+useVol     = input.bool(true, "Require volume spike", group=gR)
+volLen     = input.int(20, "Average volume length", minval=2, maxval=200, group=gR)
+volMult    = input.float(1.2, "Volume > average x", minval=0.5, step=0.1, group=gR)
+useLoc     = input.bool(true, "Require price at a recent extreme (peak / trough)", group=gR)
+locLook    = input.int(20, "Extreme look-back (bars)", minval=5, maxval=300, group=gR)
+locTol     = input.float(0.5, "Extreme tolerance (x ATR14)", minval=0.0, step=0.1, group=gR)
+needCandle = input.bool(true, "Require reversal candle (color and close vs previous close)", group=gR)
+
+gA = "4. Price-action signals and quality filter"
+usePin     = input.bool(true, "Pin bars (long rejection wick)", group=gA)
+useEngulf  = input.bool(true, "Engulfing candles", group=gA)
+pinRatio   = input.float(0.6, "Pin bar wick / range", minval=0.3, maxval=0.9, step=0.05, group=gA)
+hardTrend  = input.bool(true, "Trade only WITH the trend (EMA fast vs slow)", group=gA)
+trendFast  = input.int(21, "Trend EMA fast", minval=2, maxval=200, group=gA)
+trendSlow  = input.int(55, "Trend EMA slow", minval=3, maxval=400, group=gA)
+pressMin   = input.float(55.0, "Score 1: pressure in signal direction >= (%)", minval=50.0, maxval=90.0, step=1.0, group=gA)
+paVolMult  = input.float(1.0, "Score 2: volume >= average x", minval=0.0, step=0.1, group=gA)
+atrFloor   = input.float(0.8, "Score 3: ATR >= its 50-bar average x (avoids dead market)", minval=0.0, step=0.1, group=gA)
+locEma     = input.float(0.5, "Score 4: reached EMA-fast zone (x ATR) or recent extreme", minval=0.0, step=0.1, group=gA)
+minScore   = input.int(3, "Minimum score (of 4) for a price-action signal", minval=0, maxval=4, group=gA, tooltip="Higher = fewer but cleaner signals.")
+useSess    = input.bool(true, "Only signal inside this session", group=gA)
+sessStr    = input.session("0800-1700:23456", "Session", group=gA)
+sessTz     = input.string("Europe/London", "Session timezone", group=gA)
+useHtf     = input.bool(false, "Higher-timeframe trend filter for price-action signals", group=gA, tooltip="Uses the last CLOSED higher-timeframe bar: no repainting.")
+htfTf      = input.timeframe("240", "Higher timeframe", group=gA)
+htfLen     = input.int(50, "Higher-timeframe EMA length", minval=2, maxval=400, group=gA)
+
+gT = "5. Last-trade model (SL / TP)"
+tradeOn    = input.bool(true, "Model trades from signals", group=gT)
+slMode     = input.string("Swing", "Stop loss method", options=["Swing", "Signal candle", "ATR"], group=gT, tooltip="Swing: beyond the lowest low / highest high of the last N bars. Signal candle: beyond the signal bar's extreme. ATR: fixed multiple of ATR.")
+slLook     = input.int(5, "Swing look-back (bars)", minval=1, maxval=100, group=gT)
+slBuf      = input.float(0.25, "Stop buffer (x ATR)", minval=0.0, step=0.05, group=gT)
+slAtrMult  = input.float(1.5, "ATR stop multiple (ATR method)", minval=0.1, step=0.1, group=gT)
+minRAtr    = input.float(0.5, "Minimum stop distance (x ATR)", minval=0.1, step=0.1, group=gT)
+maxRAtr    = input.float(3.0, "Skip trade if stop wider than (x ATR)", minval=0.5, step=0.1, group=gT)
+rr1        = input.float(1.0, "Take profit 1 (R)", minval=0.1, step=0.1, group=gT)
+rr2        = input.float(2.0, "Take profit 2 (R)", minval=0.1, step=0.1, group=gT)
+rr3        = input.float(3.0, "Take profit 3 (R)", minval=0.1, step=0.1, group=gT)
+ignoreOpen = input.bool(true, "Ignore new signals while a modelled trade is open", group=gT)
+maxBars    = input.int(200, "Close unresolved trade after (bars)", minval=5, maxval=2000, group=gT)
+showLevels = input.bool(true, "Draw levels on chart", group=gT)
+showBoxes  = input.bool(true, "Draw risk / reward zones", group=gT)
+colSL      = input.color(#FF1744, "Stop loss color", group=gT)
+colTP1     = input.color(#69F0AE, "TP 1 color", group=gT)
+colTP2     = input.color(#00E676, "TP 2 color", group=gT)
+colTP3     = input.color(#00C853, "TP 3 color", group=gT)
+colEntry   = input.color(#B2B5BE, "Entry color", group=gT)
+levWidth   = input.int(1, "Level line width", minval=1, maxval=4, group=gT)
+
+gU = "6. Units, position size, costs"
+unitMode   = input.string("Auto", "Distance unit", options=["Auto", "Pips (mintick x10)", "Points (min tick)", "Price units", "Custom"], group=gU, tooltip="Auto: forex = pips, everything else = price units (for gold 1.00 = $1).")
+customUnit = input.float(0.1, "Custom unit size (price)", minval=0.0000001, step=0.01, group=gU)
+showLots   = input.bool(true, "Show position size for a dollar risk (USD-quoted symbols)", group=gU)
+riskUsd    = input.float(1000.0, "Risk per trade ($)", minval=1.0, group=gU)
+contrSize  = input.float(0.0, "Contract size (0 = auto: forex 100000, XAU 100, XAG 5000)", minval=0.0, group=gU)
+spreadIn   = input.float(-1.0, "Spread / cost per trade (in distance units, -1 = auto)", step=0.1, group=gU, tooltip="Auto: forex 1 pip, XAU 0.30, others 0. Used for the 'E net' (expectancy after spread) column.")
+showStats  = input.bool(true, "Show hit-rate statistics in the panel", group=gU)
+
+gP = "7. Panel (top right)"
+showPanel   = input.bool(true, "Show panel", group=gP)
+panelMode   = input.string("Full", "Panel mode", options=["Full", "Compact"], group=gP, tooltip="Compact: only the last trade and statistics.")
+panelSize   = input.string("small", "Text size", options=["tiny", "small", "normal", "large"], group=gP)
+panelTransp = input.int(25, "Background transparency", minval=0, maxval=100, group=gP)
+alertLevel  = input.float(70.0, "Alert level (%)", minval=51.0, maxval=99.0, step=1.0, group=gP, tooltip="Panel cell is highlighted and an alert is available when BUY or SELL power crosses this level.")
+alertDetail = input.bool(true, "Send alert() with entry / SL / TP values", group=gP, tooltip="Create an alert on this indicator and choose 'Any alert() function call'.")
+
+// ------------------------------ HELPERS ------------------------------
+f_sz(string s) =>
+    s == "tiny" ? size.tiny : s == "small" ? size.small : s == "large" ? size.large : s == "huge" ? size.huge : size.normal
+
+f_bar(float pct) =>
+    int n = math.max(0, math.min(10, math.round(pct / 10)))
+    string s = ""
+    for i = 1 to 10
+        s += i <= n ? "█" : "░"
+    s
+
+f_stars(int n) =>
+    string s = ""
+    for i = 1 to 4
+        s += i <= n ? "★" : ""
+    s
+
+// ----------------------------- UNITS / COSTS -------------------------
+bool isFx = syminfo.type == "forex"
+bool isXau = str.contains(syminfo.ticker, "XAU")
+bool isXag = str.contains(syminfo.ticker, "XAG")
+float unitSize = unitMode == "Pips (mintick x10)" ? syminfo.mintick * 10 : unitMode == "Points (min tick)" ? syminfo.mintick : unitMode == "Price units" ? 1.0 : unitMode == "Custom" ? customUnit : (isFx ? syminfo.mintick * 10 : 1.0)
+string unitName = unitMode == "Pips (mintick x10)" ? "pips" : unitMode == "Points (min tick)" ? "pts" : unitMode == "Price units" ? "" : unitMode == "Custom" ? "u" : (isFx ? "pips" : "")
+float spreadPrice = spreadIn >= 0 ? spreadIn * unitSize : (isFx ? syminfo.mintick * 10 : isXau ? 0.3 : 0.0)
+float contract = contrSize > 0 ? contrSize : (isFx ? 100000.0 : isXau ? 100.0 : isXag ? 5000.0 : 1.0)
+bool usdQuote = syminfo.currency == "USD"
+
+// ----------------------------- PRESSURE MODEL ------------------------
+float v = nz(volume) > 0 ? volume : 1.0
+float rng = math.max(high - low, syminfo.mintick)
+float buyLoc = v * (close - low) / rng
+float buyDir = close > open ? v : close < open ? 0.0 : v * 0.5
+float buyV = pMode == "Close location" ? buyLoc : pMode == "Candle direction" ? buyDir : (buyLoc + buyDir) / 2
+float sellV = v - buyV
+float bS = ta.sma(buyV, pLen)
+float sS = ta.sma(sellV, pLen)
+float tot = bS + sS
+float buyRaw = tot > 0 ? 100 * bS / tot : 50.0
+float buyP = ta.ema(buyRaw, pSmooth)
+float sellP = 100 - buyP
+
+// ------------------------- INDICATORS FOR FILTERS --------------------
+float atr = ta.atr(14)
+float atrAvg = ta.sma(atr, 50)
+float avgV = ta.sma(v, volLen)
+float swingH = ta.highest(high, locLook)
+float swingL = ta.lowest(low, locLook)
+float recentH = ta.highest(high, extLook)
+float recentL = ta.lowest(low, extLook)
+float slLowest = ta.lowest(low, slLook)
+float slHighest = ta.highest(high, slLook)
+float buyPeak = ta.highest(buyP, extLook)
+float sellPeak = ta.highest(sellP, extLook)
+float emaF = ta.ema(close, trendFast)
+float emaS = ta.ema(close, trendSlow)
+bool flipUp = ta.crossover(buyP, flipLevel)
+bool flipDn = ta.crossunder(buyP, flipLevel)
+bool crossAlertBuy = ta.crossover(buyP, alertLevel)
+bool crossAlertSell = ta.crossover(sellP, alertLevel)
+bool inSess = not na(time(timeframe.period, sessStr, sessTz))
+float htfEma = request.security(syminfo.tickerid, htfTf, ta.ema(close, htfLen)[1], barmerge.gaps_off, barmerge.lookahead_off)
+float htfClose = request.security(syminfo.tickerid, htfTf, close[1], barmerge.gaps_off, barmerge.lookahead_off)
+
+// ------------------------------- SIGNALS -----------------------------
+bool confirmed = barstate.isconfirmed
+bool sessOK = not useSess or inSess
+bool useRev = sigSource != "Price action only"
+bool usePA = sigSource != "Reversal only"
+
+bool volOK = not useVol or v > avgV * volMult
+bool atPeak = not useLoc or recentH >= swingH - locTol * atr
+bool atTrough = not useLoc or recentL <= swingL + locTol * atr
+bool candleBuy = not needCandle or (close > open and close > close[1])
+bool candleSell = not needCandle or (close < open and close < close[1])
+bool revBuyRaw = useRev and sellPeak >= extLevel and flipUp and volOK and atTrough and candleBuy
+bool revSellRaw = useRev and buyPeak >= extLevel and flipDn and volOK and atPeak and candleSell
+
+float lowW = math.min(open, close) - low
+float upW = high - math.max(open, close)
+bool pinBull = lowW >= pinRatio * rng and close >= low + 0.5 * rng
+bool pinBear = upW >= pinRatio * rng and close <= high - 0.5 * rng
+bool engBull = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+bool engBear = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+bool patBull = (usePin and pinBull) or (useEngulf and engBull)
+bool patBear = (usePin and pinBear) or (useEngulf and engBear)
+
+bool trendBull = not hardTrend or emaF > emaS
+bool trendBear = not hardTrend or emaF < emaS
+bool htfBull = not useHtf or (not na(htfEma) and htfClose > htfEma)
+bool htfBear = not useHtf or (not na(htfEma) and htfClose < htfEma)
+bool sPressBull = buyP >= pressMin
+bool sPressBear = sellP >= pressMin
+bool sVol = paVolMult <= 0 or v >= avgV * paVolMult
+bool sAtr = atr >= atrAvg * atrFloor
+bool sLocBull = low <= emaF + locEma * atr or recentL <= swingL + locTol * atr
+bool sLocBear = high >= emaF - locEma * atr or recentH >= swingH - locTol * atr
+int scoreBull = (sPressBull ? 1 : 0) + (sVol ? 1 : 0) + (sAtr ? 1 : 0) + (sLocBull ? 1 : 0)
+int scoreBear = (sPressBear ? 1 : 0) + (sVol ? 1 : 0) + (sAtr ? 1 : 0) + (sLocBear ? 1 : 0)
+bool paBuyRaw = usePA and patBull and trendBull and htfBull and scoreBull >= minScore
+bool paSellRaw = usePA and patBear and trendBear and htfBear and scoreBear >= minScore
+
+var int lastBar = -100000
+var int lastDir = 0
+var string lastType = ""
+var float alertHigh = na
+bool coolOK = bar_index - lastBar >= cooldown
+bool buyCand = revBuyRaw or paBuyRaw
+bool sellCand = revSellRaw or paSellRaw
+bool buySig = confirmed and sessOK and buyCand and coolOK and (not alternate or lastDir != 1)
+bool sellSig = confirmed and sessOK and sellCand and coolOK and (not alternate or lastDir != -1)
+if buySig and sellSig
+    sellSig := false
+
+if buySig
+    lastBar := bar_index
+    lastDir := 1
+    lastType := revBuyRaw ? "reversal" : "price action"
+    alertHigh := sellPeak
+if sellSig
+    lastBar := bar_index
+    lastDir := -1
+    lastType := revSellRaw ? "reversal" : "price action"
+    alertHigh := buyPeak
+
+// Arrow labels (confirmed bars only)
+if showArrows and (buySig or sellSig)
+    bool isB = buySig
+    bool isRev = isB ? revBuyRaw : revSellRaw
+    int sc = isB ? scoreBull : scoreBear
+    string txt = not showText ? " " : (isB ? "BUY" : "SELL") + (isRev ? "" : (showStars ? " " + f_stars(sc) : ""))
+    string tip = (isB ? "BUY" : "SELL") + " | " + (isRev ? "reversal" : "price action, score " + str.tostring(sc) + "/4") + " | BUY power " + str.tostring(buyP, "0.0") + "% / SELL power " + str.tostring(sellP, "0.0") + "%"
+    label.new(bar_index, isB ? low : high, txt, yloc=isB ? yloc.belowbar : yloc.abovebar, style=isB ? label.style_label_up : label.style_label_down, color=isB ? colBuy : colSell, textcolor=color.white, size=f_sz(isRev ? arrowSizeRev : arrowSizePA), tooltip=tip)
+
+// ---------------------------- LAST-TRADE MODEL -----------------------
+var bool trActive = false
+var bool hasTrade = false
+var int trDir = 0
+var float trEntry = na
+var float trSL = na
+var float trR = na
+var float trTP1 = na
+var float trTP2 = na
+var float trTP3 = na
+var float trLots = na
+var int trScore = -1
+var bool h1 = false
+var bool h2 = false
+var bool h3 = false
+var bool hSL = false
+var bool trExpired = false
+var int trBar = 0
+var int nTr = 0
+var int w1 = 0
+var int w2 = 0
+var int w3 = 0
+var float costSum = 0.0
+var array<line> trLines = array.new<line>()
+var array<label> trLabels = array.new<label>()
+var array<box> trBoxes = array.new<box>()
+
+bool tradeStarted = false
+
+f_dist(float px) =>
+    (px >= trEntry ? "+" : "-") + str.tostring(math.abs(px - trEntry) / unitSize, "0.0") + (unitName == "" ? "" : " " + unitName)
+
+f_level(float p, color c, string sty, string txt) =>
+    trLines.push(line.new(bar_index, p, bar_index, p, color=c, style=sty, width=levWidth))
+    trLabels.push(label.new(bar_index, p, txt + "  " + str.tostring(p, format.mintick) + "  (" + f_dist(p) + ")", style=label.style_label_left, color=color.new(color.white, 100), textcolor=c, size=size.small))
+
+// 1) Update the open trade with the newly closed bar
+if confirmed and trActive and bar_index > trBar
+    if trDir == 1
+        if low <= trSL
+            hSL := true
+        else
+            if high >= trTP1
+                h1 := true
+            if high >= trTP2
+                h2 := true
+            if high >= trTP3
+                h3 := true
+    else
+        if high >= trSL
+            hSL := true
+        else
+            if low <= trTP1
+                h1 := true
+            if low <= trTP2
+                h2 := true
+            if low <= trTP3
+                h3 := true
+    bool expired = bar_index - trBar >= maxBars
+    for ln in trLines
+        line.set_x2(ln, bar_index)
+    for lb in trLabels
+        label.set_x(lb, bar_index)
+    for bx in trBoxes
+        box.set_right(bx, bar_index)
+    if hSL or h3 or expired
+        trActive := false
+        trExpired := expired and not hSL and not h3
+        if not trExpired
+            nTr += 1
+            w1 += h1 ? 1 : 0
+            w2 += h2 ? 1 : 0
+            w3 += h3 ? 1 : 0
+            costSum += trR > 0 ? spreadPrice / trR : 0.0
+
+// 2) Start a new modelled trade on a fresh signal
+if tradeOn and confirmed and (buySig or sellSig) and (not trActive or not ignoreOpen)
+    int d = buySig ? 1 : -1
+    float ent = close
+    float slRaw = slMode == "Swing" ? (d == 1 ? slLowest - slBuf * atr : slHighest + slBuf * atr) : slMode == "Signal candle" ? (d == 1 ? low - slBuf * atr : high + slBuf * atr) : ent - d * slAtrMult * atr
+    float slUse = math.abs(ent - slRaw) < minRAtr * atr ? ent - d * minRAtr * atr : slRaw
+    float rr = math.abs(ent - slUse)
+    if rr > 0 and rr <= maxRAtr * atr
+        while trLines.size() > 0
+            line.delete(trLines.pop())
+        while trLabels.size() > 0
+            label.delete(trLabels.pop())
+        while trBoxes.size() > 0
+            box.delete(trBoxes.pop())
+        trActive := true
+        hasTrade := true
+        trExpired := false
+        trDir := d
+        trBar := bar_index
+        trEntry := ent
+        trSL := slUse
+        trR := rr
+        trTP1 := ent + d * rr * rr1
+        trTP2 := ent + d * rr * rr2
+        trTP3 := ent + d * rr * rr3
+        trLots := usdQuote and contract > 0 ? math.floor(riskUsd / (rr * contract) * 100) / 100 : na
+        trScore := (d == 1 ? revBuyRaw : revSellRaw) ? -1 : (d == 1 ? scoreBull : scoreBear)
+        h1 := false
+        h2 := false
+        h3 := false
+        hSL := false
+        tradeStarted := true
+        if showBoxes
+            trBoxes.push(box.new(bar_index, math.max(ent, slUse), bar_index, math.min(ent, slUse), border_color=color.new(colSL, 100), bgcolor=color.new(colSL, 88)))
+            trBoxes.push(box.new(bar_index, math.max(ent, trTP3), bar_index, math.min(ent, trTP3), border_color=color.new(colTP3, 100), bgcolor=color.new(colTP3, 88)))
+        if showLevels
+            f_level(trEntry, colEntry, line.style_dotted, "Entry")
+            f_level(trSL, colSL, line.style_solid, "SL")
+            f_level(trTP1, colTP1, line.style_dashed, "TP 1:" + str.tostring(rr1, "#.#"))
+            f_level(trTP2, colTP2, line.style_dashed, "TP 1:" + str.tostring(rr2, "#.#"))
+            f_level(trTP3, colTP3, line.style_dashed, "TP 1:" + str.tostring(rr3, "#.#"))
+
+if tradeStarted and alertDetail
+    alert((trDir == 1 ? "BUY " : "SELL ") + syminfo.ticker + " " + timeframe.period + " | Entry " + str.tostring(trEntry, format.mintick) + " | SL " + str.tostring(trSL, format.mintick) + " (" + f_dist(trSL) + ") | TP1 " + str.tostring(trTP1, format.mintick) + " (" + f_dist(trTP1) + ") | TP2 " + str.tostring(trTP2, format.mintick) + " (" + f_dist(trTP2) + ") | TP3 " + str.tostring(trTP3, format.mintick) + " (" + f_dist(trTP3) + ")" + (na(trLots) ? "" : " | Lots " + str.tostring(trLots, "0.00")), alert.freq_once_per_bar_close)
+
+// ---------------------------------- PANEL ----------------------------
+bool compact = panelMode == "Compact"
+var table tbl = table.new(position.top_right, 4, compact ? 11 : 16, bgcolor=color.new(color.black, panelTransp), border_width=1)
+
+f_tp(int row, string name, float px, bool hit, string ts) =>
+    string st = not hasTrade ? "-" : hit ? "HIT" : (hSL or trExpired) ? "missed" : "open"
+    color bg = not hasTrade ? color.new(color.gray, 60) : hit ? color.new(color.green, 20) : (hSL or trExpired) ? color.new(color.red, 55) : color.new(color.gray, 45)
+    table.cell(tbl, 0, row, name, text_color=color.white, bgcolor=color.new(colTP2, 60), text_size=ts)
+    table.cell(tbl, 1, row, na(px) ? "-" : str.tostring(px, format.mintick), text_color=color.white, bgcolor=color.new(colTP2, 60), text_size=ts)
+    table.cell(tbl, 2, row, na(px) ? "-" : f_dist(px), text_color=color.white, bgcolor=color.new(colTP2, 60), text_size=ts)
+    table.cell(tbl, 3, row, st, text_color=color.white, bgcolor=bg, text_size=ts)
+
+f_stat(int row, string name, int w, float rrk, string ts) =>
+    float wr = nTr > 0 ? 100.0 * w / nTr : na
+    float ex = nTr > 0 ? (1.0 * w / nTr) * rrk - (1.0 - 1.0 * w / nTr) : na
+    float exNet = nTr > 0 ? ex - costSum / nTr : na
+    table.cell(tbl, 0, row, name, text_color=color.white, bgcolor=color.new(color.gray, 45), text_size=ts)
+    table.cell(tbl, 1, row, na(wr) ? "-" : str.tostring(wr, "0.0") + "%  (" + str.tostring(w) + "/" + str.tostring(nTr) + ")", text_color=color.white, bgcolor=color.new(color.gray, 45), text_size=ts)
+    table.cell(tbl, 2, row, na(ex) ? "-" : "E " + str.tostring(ex, "0.00") + "R", text_color=color.white, bgcolor=na(ex) ? color.new(color.gray, 45) : ex > 0 ? color.new(color.green, 40) : color.new(color.red, 50), text_size=ts)
+    table.cell(tbl, 3, row, na(exNet) ? "-" : "net " + str.tostring(exNet, "0.00") + "R", text_color=color.white, bgcolor=na(exNet) ? color.new(color.gray, 45) : exNet > 0 ? color.new(color.green, 40) : color.new(color.red, 50), text_size=ts)
+
+if barstate.islast and showPanel
+    string ts = f_sz(panelSize)
+    int base = compact ? 0 : 5
+    table.cell(tbl, 0, 0, compact ? "zzzhukoff | LAST TRADE (model)" : "zzzhukoff | VOLUME PRESSURE", text_color=color.white, bgcolor=color.new(color.gray, 20), text_size=ts)
+    table.merge_cells(tbl, 0, 0, 3, 0)
+    if not compact
+        bool buyHot = buyP >= alertLevel
+        bool sellHot = sellP >= alertLevel
+        table.cell(tbl, 0, 1, "BUY power", text_color=color.white, bgcolor=color.new(colBuy, buyHot ? 0 : 55), text_size=ts)
+        table.cell(tbl, 1, 1, str.tostring(buyP, "0.0") + "%  " + f_bar(buyP), text_color=color.white, bgcolor=color.new(colBuy, buyHot ? 0 : 55), text_size=ts)
+        table.merge_cells(tbl, 1, 1, 3, 1)
+        table.cell(tbl, 0, 2, "SELL power", text_color=color.white, bgcolor=color.new(colSell, sellHot ? 0 : 55), text_size=ts)
+        table.cell(tbl, 1, 2, str.tostring(sellP, "0.0") + "%  " + f_bar(sellP), text_color=color.white, bgcolor=color.new(colSell, sellHot ? 0 : 55), text_size=ts)
+        table.merge_cells(tbl, 1, 2, 3, 2)
+        table.cell(tbl, 0, 3, "Alert High", text_color=color.black, bgcolor=color.new(color.yellow, 20), text_size=ts)
+        table.cell(tbl, 1, 3, na(alertHigh) ? "-" : str.tostring(alertHigh, "0.0") + "%", text_color=color.black, bgcolor=color.new(color.yellow, 20), text_size=ts)
+        table.merge_cells(tbl, 1, 3, 3, 3)
+        string lastTxt = lastDir == 0 ? "-" : (lastDir == 1 ? "BUY" : "SELL") + " (" + lastType + "), " + str.tostring(bar_index - lastBar) + " bars ago"
+        table.cell(tbl, 0, 4, "Last signal", text_color=color.white, bgcolor=color.new(color.gray, 40), text_size=ts)
+        table.cell(tbl, 1, 4, lastTxt, text_color=color.white, bgcolor=color.new(lastDir == 1 ? colBuy : lastDir == -1 ? colSell : color.gray, 55), text_size=ts)
+        table.merge_cells(tbl, 1, 4, 3, 4)
+        table.cell(tbl, 0, 5, "LAST TRADE (model)", text_color=color.white, bgcolor=color.new(color.gray, 20), text_size=ts)
+        table.merge_cells(tbl, 0, 5, 3, 5)
+
+    string stTxt = not hasTrade ? "-" : trActive ? "OPEN" : hSL ? "STOPPED" : trExpired ? "EXPIRED" : "TARGET " + str.tostring(rr3, "#.#") + "R"
+    color dirCol = not hasTrade ? color.gray : trDir == 1 ? colBuy : colSell
+    string qTxt = not hasTrade ? "-" : trScore < 0 ? "reversal" : "score " + str.tostring(trScore) + "/4"
+    table.cell(tbl, 0, base + 1, "Direction", text_color=color.white, bgcolor=color.new(dirCol, 45), text_size=ts)
+    table.cell(tbl, 1, base + 1, not hasTrade ? "-" : trDir == 1 ? "BUY" : "SELL", text_color=color.white, bgcolor=color.new(dirCol, 45), text_size=ts)
+    table.cell(tbl, 2, base + 1, qTxt, text_color=color.white, bgcolor=color.new(dirCol, 45), text_size=ts)
+    table.cell(tbl, 3, base + 1, stTxt, text_color=color.white, bgcolor=color.new(dirCol, 45), text_size=ts)
+    table.cell(tbl, 0, base + 2, "Entry", text_color=color.white, bgcolor=color.new(color.gray, 45), text_size=ts)
+    table.cell(tbl, 1, base + 2, na(trEntry) ? "-" : str.tostring(trEntry, format.mintick), text_color=color.white, bgcolor=color.new(color.gray, 45), text_size=ts)
+    string lotTxt = not showLots ? "" : na(trLots) ? "lots n/a (non-USD quote)" : "Lots " + str.tostring(trLots, "0.00") + " for $" + str.tostring(riskUsd, "#")
+    table.cell(tbl, 2, base + 2, lotTxt, text_color=color.white, bgcolor=color.new(color.gray, 45), text_size=ts)
+    table.merge_cells(tbl, 2, base + 2, 3, base + 2)
+    table.cell(tbl, 0, base + 3, "Stop Loss", text_color=color.white, bgcolor=color.new(colSL, 55), text_size=ts)
+    table.cell(tbl, 1, base + 3, na(trSL) ? "-" : str.tostring(trSL, format.mintick), text_color=color.white, bgcolor=color.new(colSL, 55), text_size=ts)
+    table.cell(tbl, 2, base + 3, na(trSL) ? "-" : f_dist(trSL), text_color=color.white, bgcolor=color.new(colSL, 55), text_size=ts)
+    table.cell(tbl, 3, base + 3, not hasTrade ? "-" : hSL ? "HIT" : "-", text_color=color.white, bgcolor=hSL ? color.new(colSL, 10) : color.new(color.gray, 55), text_size=ts)
+    f_tp(base + 4, "TP 1:" + str.tostring(rr1, "#.#"), trTP1, h1, ts)
+    f_tp(base + 5, "TP 1:" + str.tostring(rr2, "#.#"), trTP2, h2, ts)
+    f_tp(base + 6, "TP 1:" + str.tostring(rr3, "#.#"), trTP3, h3, ts)
+
+    if showStats
+        table.cell(tbl, 0, base + 7, "HIT RATE (history, E = expectancy, net = after spread)", text_color=color.white, bgcolor=color.new(color.gray, 20), text_size=ts)
+        table.merge_cells(tbl, 0, base + 7, 3, base + 7)
+        f_stat(base + 8, "1:" + str.tostring(rr1, "#.#"), w1, rr1, ts)
+        f_stat(base + 9, "1:" + str.tostring(rr2, "#.#"), w2, rr2, ts)
+        f_stat(base + 10, "1:" + str.tostring(rr3, "#.#"), w3, rr3, ts)
+
+// ---------------------------------- ALERTS ---------------------------
+alertcondition(buySig, "BUY signal", "zzzhukoff Volume Pressure BUY on {{ticker}} ({{interval}})")
+alertcondition(sellSig, "SELL signal", "zzzhukoff Volume Pressure SELL on {{ticker}} ({{interval}})")
+alertcondition(confirmed and crossAlertBuy, "BUY power above alert level", "BUY power crossed the alert level on {{ticker}} ({{interval}})")
+alertcondition(confirmed and crossAlertSell, "SELL power above alert level", "SELL power crossed the alert level on {{ticker}} ({{interval}})")

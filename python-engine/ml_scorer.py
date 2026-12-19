@@ -768,6 +768,15 @@ def _load_retrained():
         import pickle
         with open(str(RETRAINED_PATH), 'rb') as f:
             data = pickle.load(f)
+        # Minimum-data gate: the secondary scorer is blended at 60% weight in
+        # score_signal, so it must NOT load until it has enough labeled rows.
+        # Post-reset (Dec 2026) it retrained on 59 samples — a tiny-sample model
+        # then dominated v5 scores and skewed the FVG hard band. Hold until 300+.
+        if int(data.get('n_samples', 0)) < 300:
+            _retrained_model  = None
+            _retrained_loaded = True
+            log.info(f'ML: Secondary scorer HELD — only {data.get("n_samples")} labeled samples (<300); using v5 primary only')
+            return
         _retrained_model  = data['model']
         _retrained_loaded = True
         log.info(f'ML: Retrained model loaded — {data["n_samples"]} samples  WR={data["wr"]:.1f}%  thresh={data["threshold"]}  features={data.get("n_features",16)}')

@@ -694,16 +694,17 @@ def get_performance_stats() -> dict:
             'close_utc':    15,
             'open_pkt':     9,
             'close_pkt':    20,
-            'blocked_hours_utc': [0,1,2,3,15,16,17,18,19,20,21,22,23],
-            'best_hours_utc':    [5,6,9,10],
-            'worst_hours_utc':   [3,17,18],
+            # PKT = UTC+5 — all display hours below are PKT for the UI
+            'blocked_hours':    [4,5,6,7,8,20,21,22,23,0,1,2,3],
+            'best_hours':       [10,11,14,15],
+            'worst_hours':      [8,22,23],
             'wr_by_hour': {
-                '03': '17%', '05': '83%', '06': '75%',
-                '09': '100%', '10': '67%',
-                '14': '55%', '15': '100%',
-                '17': '20%', '18': '0%',
+                '08': '17%', '10': '83%', '11': '75%',
+                '14': '100%', '15': '67%',
+                '19': '55%', '20': '100%',
+                '22': '20%', '23': '0%',
             },
-            'note': 'Signals only fire 04:00-15:00 UTC (09:00-20:00 PKT). Outside = blocked.',
+            'note': 'Signals fire 09:00-20:00 PKT only. Outside = blocked.',
         },
 
         # ── Disabled strategies summary ────────────────────────────────────────

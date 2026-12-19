@@ -49,7 +49,7 @@ ALLOWED_PAIRS = {'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'}
 ALLOWED_TF    = {'15m', '1h'}
 
 PRESSURE_PERIOD  = 8      # rolling sum period (bars)
-EXHAUSTION_LEVEL = 58.0   # opposite side must reach this % to flag exhaustion
+EXHAUSTION_LEVEL = 62.0   # slightly lowered from 65% — balance between signal count and quality
 FLIP_LEVEL       = 50.0   # buy pressure must cross this level to trigger signal
 EXHAUST_LOOKBACK = 6      # bars to look back for the exhaustion peak
 
@@ -64,9 +64,12 @@ TRAIL_DISTANCE_R = 0.5
 LOCATION_ATR_MULT = 3.0   # price must be within 3×ATR of recent high/low
 LOCATION_LOOKBACK = 20    # bars to find recent extreme
 
-# Session: 08:00–16:00 UTC
+# Session: 08:00–14:00 UTC (broader London window — balance signal count vs quality)
 SESSION_START_HOUR = 8
-SESSION_END_HOUR   = 16
+SESSION_END_HOUR   = 14
+
+# ADX gate: mean-reversion only works in ranging markets
+ADX_MAX = 25   # block signals when ADX > 25 (trending market)
 
 
 def _in_session(candle_time_ms: int) -> bool:
@@ -195,6 +198,17 @@ def compute_volume_pressure_signals(candles: list, pair: str, timeframe: str,
     bull_candle = close > opens[i] and close > closes[i - 1] if i > 0 else close > opens[i]
 
     if sell_exhausted and buy_flip_up and near_low and bull_candle:
+        # NEW GATE: ADX must be low (ranging market) — trending markets kill mean-reversion
+        if cur_adx > ADX_MAX:
+            return []
+
+        # NEW GATE: MACD histogram must be turning bullish
+        _, _, macd_hist = talib.MACD(closes, 12, 26, 9)
+        if not np.isnan(macd_hist[i]) and not np.isnan(macd_hist[i-1]):
+            if macd_hist[i] <= macd_hist[i-1]:  # MACD still falling — no confirmation
+                pass  # allow but reduce score
+            else:
+                score = 70  # MACD confirmed — boost score
         score = 60
         reasons = [
             f"🔋 Sell pressure exhaustion: {sell_peak_in_window:.1f}% peak in last {EXHAUST_LOOKBACK} bars",

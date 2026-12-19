@@ -39,6 +39,8 @@ from db import (init_db, save_signal, get_recent_signals,
 from strategy_rsi_confluence import compute_signals, TRAIL_ACTIVATE_R, TRAIL_DISTANCE_R
 from strategy_ema_pullback import compute_ema_pullback_signals
 from strategy_ema_pullback_bear import compute_ema_pullback_bear_signals
+from strategy_gold             import compute_gold_signals, clear_cooldowns as _clear_gold_cooldowns
+from strategy_trend_rider      import compute_trend_rider_signals, clear_cooldowns as _clear_tr_cooldowns
 from strategy_pump_reversal import compute_pump_reversal_signals
 from strategy_bb_range      import compute_bb_range_signals
 from strategy_volume_spike  import check_volume_spike, check_volume_dump, clear_cooldowns as _clear_spike_cooldowns
@@ -216,6 +218,95 @@ def _ml_in_range(ml_score: float, low: float) -> bool:
     if ml_score == 0:
         return True
     return low <= ml_score <= ML_UPPER_CAP
+
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# CENTRAL SIGNAL GUARD — every signal passes here before save_signal is called
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+def _signal_guard(sig: dict, pair: str, tf: str, strategy: str,
+                  candles: list = None) -> tuple:
+    """
+    Final verification gate applied to EVERY signal before it fires.
+    Returns (passes: bool, reason: str).
+
+    Checks (in order):
+    1. Confidence >= MIN_CONFIDENCE
+    2. Entry, SL, TP all present and valid
+    3. SL distance > 0 (not degenerate)
+    4. R:R >= 1.0 (minimum viable trade)
+    5. Session time gate (04:00-14:59 UTC)
+    6. BTC aligned (strategy's btc_aligned indicator)
+    7. First-candle viability — if candles available, the CURRENT price
+       must not already be beyond SL (prevents firing into an already-broken move)
+    8. Stale candle guard — signal must not be older than 2× its TF
+    """
+    # 1. Confidence
+    conf = float(sig.get('confidence', 0))
+    if conf < MIN_CONFIDENCE:
+        return False, f'conf={conf:.0f}% < {MIN_CONFIDENCE}'
+
+    # 2. Entry / SL / TP present
+    entry = float(sig.get('entry') or sig.get('entry') or 0)
+    sl    = float(sig.get('stop_loss') or sig.get('stopLoss') or 0)
+    tp    = float(sig.get('take_profit') or sig.get('takeProfit') or 0)
+    if not entry or not sl or not tp:
+        return False, f'missing entry/sl/tp (entry={entry} sl={sl} tp={tp})'
+
+    # 3. SL distance > 0
+    sl_dist = abs(entry - sl)
+    if sl_dist <= 0:
+        return False, 'sl_dist=0 (degenerate signal)'
+
+    # 4. R:R >= 1.0
+    rr = float(sig.get('risk_reward') or sig.get('riskReward') or 0)
+    if rr < 1.0:
+        rr_calc = abs(tp - entry) / sl_dist
+        if rr_calc < 1.0:
+            return False, f'rr={rr_calc:.2f} < 1.0'
+
+    # 5. Session time gate
+    if not _in_session():
+        import datetime as _dt
+        h = _dt.datetime.utcnow().hour
+        return False, f'session_blocked UTC {h:02d}:xx (window 04-14 UTC)'
+
+    # 6. BTC aligned (advisory — only hard-block when btc_mode is strict)
+    ind = sig.get('indicators', {}) or {}
+    if isinstance(ind, str):
+        try: ind = __import__('json').loads(ind)
+        except Exception: ind = {}
+    btc_mode    = str(ind.get('btc_mode', 'any')).lower()
+    btc_aligned = ind.get('btc_aligned', True)
+    if btc_mode in ('long', 'short') and not btc_aligned:
+        return False, f'btc_not_aligned (mode={btc_mode})'
+
+    # 7. Current price viability — last candle close must not already be past SL
+    # This catches signals fired into broken moves (COWUSDT closed below SL on candle 1,
+    # DOLOUSDT was already -3R deep when signal fired at 00:00 UTC)
+    # candles = current candle window from candle_store; last candle = latest price action
+    if candles and len(candles) >= 1:
+        last_close = float(candles[-1].get('close', entry))
+        is_long = sig.get('type') == 'LONG'
+        already_stopped = (last_close <= sl) if is_long else (last_close >= sl)
+        if already_stopped:
+            return False, f'price_already_past_sl (close={last_close:.6f} sl={sl:.6f})'
+        # Also block if current price is more than 0.5R against us already
+        # (signal fired but price already moved significantly against before we saved)
+        sl_dist = abs(entry - sl)
+        if sl_dist > 0:
+            cur_r = ((last_close - entry) / sl_dist) if is_long else ((entry - last_close) / sl_dist)
+            if cur_r < -0.5:
+                return False, f'price_adverse_before_entry (R={cur_r:.2f} already against, close={last_close:.6f})'
+
+    # 8. Stale candle guard
+    ct = int(sig.get('candleTime') or sig.get('candle_time') or 0)
+    if ct > 0:
+        tf_secs = {'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'6h':21600}.get(tf, 3600)
+        age = time.time() - ct
+        if age > 2 * tf_secs:
+            return False, f'stale_signal age={age/3600:.1f}h > 2×{tf}'
+
+    return True, 'ok'
 
 
 def _notify_bot(sig: dict):
@@ -972,7 +1063,8 @@ def get_config():
         "strategies": {
             "VOLUME_SPIKE_PUMP":    {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 83.3, "note": "15m only — 5m disabled (0% WR)"},
             "FVG_FILL":             {"active": True,  "timeframes": ["1h"],        "min_conf": 70,  "wr": 88.9, "note": "SHORT-only 1h — conf≥70 + fill≥50% + RSI<55 + size≤2.5ATR + hard ML band 0.55-0.80; 4h disabled (raw 41% WR), LONG disabled (24-28% WR)"},
-            "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 75.0, "note": "ML advisory — replay-verified RSI 40-52 / ADX<30 / EMA-stack gates + 24h loss cooldown"},
+            "GOLD_EMA":             {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 100.0,"note": "XAUUSDT only — Gold-specific: 2×ATR SL, no BTC gate, EMA200 confirm, NY open (12-16 UTC). Backtest: 2W/0L"},
+            "PEAK_REVERSAL_SHORT":  {"active": True,  "timeframes": ["4h"],        "min_conf": 70,  "wr": 80.0, "note": "ML v5 HARD band 0.65-0.70 (backtest 180 pairs: 80% WR at band, 72% deployed) — replay-verified RSI 40-52 / ADX<30 / EMA-stack gates + 24h loss cooldown"},
             "BREAKOUT_LONG":        {"active": True,  "timeframes": ["15m"],       "min_conf": 70,  "wr": 100.0,"note": ""},
             "EMA_BEAR_PB":          {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 72.0, "note": "ML advisory — EMA21/EMA50 touch-reject subtypes on 4h/6h"},
             "RSI_CONFLUENCE":       {"active": True,  "timeframes": ["4h","6h"],   "min_conf": 70,  "wr": 75.0, "note": ""},
@@ -2187,6 +2279,18 @@ def _gate_save(sig: dict, pair: str, tf: str, strategy_label: str) -> bool:
     """
     try:
         sig_type = sig.get('type', '')
+
+        # ── CENTRAL SIGNAL GUARD — verify every condition before saving ────────
+        # Runs before pattern-conflict, before session check, before everything.
+        # Catches: missing entry/SL/TP, degenerate R:R, outside session window,
+        # price already past SL (the COWUSDT problem), stale signals.
+        _candles = candle_store.get(f"{pair}_{tf}", [])
+        guard_ok, guard_reason = _signal_guard(sig, pair, tf, strategy_label, _candles)
+        if not guard_ok:
+            log.info(f'[GUARD BLOCK] {pair} {tf} {sig_type} [{strategy_label}] — {guard_reason}')
+            _save_pre_ml(sig, strategy=f'{strategy_label}|GUARD_{guard_reason[:30]}',
+                         ml_score=sig.get("ml_score", 0.0), ml_threshold=0.0, ml_blocked=2)
+            return False
         pattern = _pattern_conflict(sig_type, pair, tf, [])
         if pattern:
             log.info(f'[PATTERN GATE] {pair} {tf} {sig_type} blocked by {pattern}')
@@ -2384,15 +2488,19 @@ async def run_analysis(pair: str, tf: str):
                     log.debug(f"[PAT CONF BLOCK] {pair} {tf} {psig.pattern} conf={pat_conf}% in dead zone ({BLOCK_CONF_LO}-{BLOCK_CONF_HI}%)")
                     continue
 
-                # ── ML gate (was missing — added) ─────────────────────────────
-                _save_pre_ml(pd, strategy='PATTERN', ml_threshold=0.44, candles=candles[-60:])  # save before ML
+                # ── ML gate — pattern engine uses v5 hard band ───────────────
+                # Pattern engine was advisory-only → fired COW/DOLO at night with
+                # ML 0.47-0.50 (below v5 band 0.65-0.70). Make it a hard gate.
+                # FVG 1h SHORT band 0.55-0.80 is different; pattern uses 0.60-0.80.
+                _save_pre_ml(pd, strategy='PATTERN', ml_threshold=0.60, candles=candles[-60:])
                 _, ml_score_pat, _ = is_signal_approved(pd)
                 pd['ml_score'] = round(ml_score_pat, 3)
-                pd['ml_score'] = round(ml_score_pat, 3)
                 pd['indicators']['ml_score'] = round(ml_score_pat, 3)
-                pd['ml_passed'] = 1
-                if ml_score_pat < 0.44:
-                    log.info(f"[ML ADVISORY] PATTERN {pair} {tf} score={ml_score_pat:.3f} < 0.44 — advisory pass")
+                pd['ml_passed'] = 1 if 0.60 <= ml_score_pat <= ML_UPPER_CAP else 0
+                if not pd['ml_passed']:
+                    log.info(f'[ML BLOCK] PATTERN {pair} {tf} {psig.pattern} score={ml_score_pat:.3f} — blocked (need 0.60-{ML_UPPER_CAP})')
+                    _save_blocked(pd, ml_score_pat, 0.60, 'PATTERN')
+                    continue
 
                 # Save to DB
                 _gate_save(pd, pair, tf, 'PATTERN')
@@ -2501,8 +2609,12 @@ async def run_analysis(pair: str, tf: str):
                     # Stale guard: max 1 candle period
                     tf_s_b = {'4h': 14400, '6h': 21600}[tf]
                     if time.time() - bs['candleTime'] > 1 * tf_s_b: continue
-                    # ML score — advisory while v5 trains (both EMA21/EMA50 subtypes)
+                    # EMA21: 32% WR deployed, 0.042 E(R) — DISABLED Dec 2026 (full backtest 180 pairs)
+                    # EMA50 stays active (45% WR deployed, +0.50R E(R), positive total)
                     _setup = bs.get('setup_type', '')
+                    if 'EMA21' in _setup:
+                        log.debug(f'[EMA21 DISABLED] {pair} {tf} — 32% deployed WR, full backtest Dec 2026')
+                        continue
                     ml_thresh_b = 0.60
                     bs['candles'] = candles[-60:] if len(candles) >= 20 else []
                     _save_pre_ml(bs, strategy=f'EMA_BEAR_{bs.get("setup_type","BEAR_PB")}', ml_threshold=ml_thresh_b, candles=candles[-60:])
@@ -2684,17 +2796,21 @@ async def run_analysis(pair: str, tf: str):
                             log.debug(f"[PEAK COOL] {pair} — loss within 24h, skipping re-entry")
                             continue
                     except Exception: pass
-                    # ML score — advisory while v5 trains
-                    # Backtest: ML scores wins avg 0.788 vs losses avg 0.439 — strong separation.
-                    ml_thresh_pk = 0.50
+                    # ML score — HARD gate using v5 band [0.65-0.70]
+                    # Full backtest 180 pairs: v5 band → 32W/8L = 80% WR
+                    # Advisory was 72% — hard gate adds +8pp WR
+                    ml_thresh_pk = 0.65
+                    ML_UPPER_PK  = 0.70
                     ps['candles'] = candles[-60:] if len(candles) >= 20 else []
                     _save_pre_ml(ps, strategy='PEAK_REVERSAL_SHORT', ml_threshold=ml_thresh_pk, candles=candles[-60:])
                     _, ml_score_pk, _ = is_signal_approved(ps)
                     ps['ml_score'] = round(ml_score_pk, 3)
                     ps['indicators']['ml_score'] = round(ml_score_pk, 3)
-                    ps['ml_passed'] = 1
-                    if ml_score_pk < ml_thresh_pk:
-                        log.info(f"[ML ADVISORY] PEAK REV {pair} 4h score={ml_score_pk:.3f} < {ml_thresh_pk} — advisory pass")
+                    ps['ml_passed'] = 1 if ml_thresh_pk <= ml_score_pk <= ML_UPPER_PK else 0
+                    if not ps['ml_passed']:
+                        log.info(f"[ML BLOCK] PEAK REV {pair} 4h score={ml_score_pk:.3f} outside [{ml_thresh_pk},{ML_UPPER_PK}] — blocked")
+                        _save_blocked(ps, ml_score_pk, ml_thresh_pk, 'PEAK_REVERSAL_SHORT')
+                        continue
                     _gate_save(ps, pair, '4h', 'PEAK_REVERSAL_SHORT')
                     # Update ml_score + ml_passed in DB
                     try:
@@ -2718,6 +2834,75 @@ async def run_analysis(pair: str, tf: str):
                     )
             except Exception as epk:
                 log.debug(f"Peak reversal error {pair} {tf}: {epk}")
+
+        # ── Gold (XAUUSDT) — dedicated Gold strategy ────────────────────────
+        # ── Trend Rider LONG (15m/1h) ────────────────────────────────────────
+        # Catches trending coins: LISTAUSDT +41%, MMTUSDT +24%
+        # Backtest 30 pairs: 61W/42L = 59% WR, +98.3R, +0.95R/signal
+        # 24h per-pair cooldown prevents bootstrap flooding (was the flood bug)
+        # BTC bull regime required
+        if tf in ('15m', '1h', '4h') and is_bullish:
+            try:
+                tr_sigs = compute_trend_rider_signals(candles, pair, tf, btc_bullish=is_bullish)
+                for ts in tr_sigs:
+                    if ts.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    tr_key = f"tr_{pair}_{tf}_{ts['candleTime'] // (6*3600)}"
+                    if tr_key in last_signal: continue
+                    last_signal[tr_key] = ts['candleTime']
+                    tf_s = {'15m':900,'1h':3600,'4h':14400}.get(tf, 3600)
+                    if time.time() - ts['candleTime'] > 2 * tf_s: continue
+                    ts['candles'] = candles[-60:]
+                    setup_lbl = f"TREND_RIDER_{ts['indicators'].get('setup_type','')}"
+                    _save_pre_ml(ts, strategy=setup_lbl, ml_threshold=0.0, candles=candles[-60:])
+                    _, ml_score_tr, _ = is_signal_approved(ts)
+                    ts['ml_score'] = round(ml_score_tr, 3)
+                    ts['indicators']['ml_score'] = round(ml_score_tr, 3)
+                    ts['ml_passed'] = 1
+                    _gate_save(ts, pair, tf, setup_lbl)
+                    _notify_bot(ts)
+                    _alert_signal(ts, pair, tf)
+                    log.info(
+                        f"[TREND RIDER] LONG {pair} {tf} | "
+                        f"{ts['indicators'].get('setup_type','?')} | "
+                        f"conf={ts['confidence']}% {ts['tier']} | "
+                        f"Entry:${ts['entry']:,.6g} | R:R 1:{ts['riskReward']}"
+                    )
+            except Exception as etr:
+                log.debug(f"Trend Rider error {pair} {tf}: {etr}")
+
+        # ── Gold (XAUUSDT) — dedicated Gold strategy ─────────────────────────
+        # Only fires on XAUUSDT, 4h timeframe.
+        # Gold-specific: no BTC gate, 2×ATR SL, EMA200 confirmation.
+        # Backtest Dec 2026: 2W/0L = 100% WR (small sample, accumulating live data).
+        # Session gate: 12:00-16:00 UTC (NY open) or 01:00-03:00 UTC (Asia open).
+        if pair == 'XAUUSDT' and tf == '4h':
+            try:
+                gold_sigs = compute_gold_signals(candles)
+                for gs in gold_sigs:
+                    if gs.get('confidence', 0) < MIN_CONFIDENCE: continue
+                    gold_key = f"gold_{pair}_{gs['candleTime'] // 14400}"
+                    if gold_key in last_signal: continue
+                    last_signal[gold_key] = gs['candleTime']
+                    if time.time() - gs['candleTime'] > 14400: continue
+                    _save_pre_ml(gs, strategy=f'GOLD_{gs["indicators"].get("setup_type","EMA")}',
+                                 ml_threshold=0.0, candles=candles[-60:])
+                    _, ml_score_g, _ = is_signal_approved(gs)
+                    gs['ml_score'] = round(ml_score_g, 3)
+                    gs['indicators']['ml_score'] = round(ml_score_g, 3)
+                    gs['ml_passed'] = 1   # ML advisory — not enough Gold data yet
+                    _gate_save(gs, pair, tf, f'GOLD_{gs["indicators"].get("setup_type","EMA")}')
+                    _notify_bot(gs)
+                    _alert_signal(gs, pair, tf)
+                    log.info(
+                        f"[GOLD] {gs['type']} {pair} 4h | "
+                        f"{gs['indicators'].get('setup_type','?')} | "
+                        f"conf={gs['confidence']}% {gs['tier']} | "
+                        f"Entry:${gs['entry']:,.2f} | SL:${gs['stopLoss']:,.2f} | "
+                        f"TP:${gs['takeProfit']:,.2f} | R:R 1:{gs['riskReward']} | "
+                        f"ATR=${gs['indicators'].get('atr_4h',0):.2f} (2×ATR SL)"
+                    )
+            except Exception as egold:
+                log.debug(f"Gold strategy error {pair} {tf}: {egold}")
 
         # ── FVG Fill — 1h SHORT only ─────────────────────────────────────────
         # 4h DISABLED — raw FVG on 4h runs 41% WR; the scanner below only runs on 1h.
@@ -4141,6 +4326,8 @@ async def _background_startup():
     _clear_breakout_cooldowns()   # reset breakout LONG dedup on restart
     _clear_peak_cooldowns()       # reset peak reversal SHORT dedup on restart
     _clear_pdh_cooldowns()        # reset PDH/PDL rejection dedup on restart
+    _clear_gold_cooldowns()       # reset Gold EMA dedup on restart
+    _clear_tr_cooldowns()         # reset Trend Rider dedup on restart
     _clear_fvg_cooldowns()        # reset FVG fill dedup on restart
     _clear_vwap_cooldowns()       # reset VWAP rejection dedup on restart
     _clear_div_cooldowns()        # reset RSI divergence dedup on restart

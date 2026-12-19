@@ -1,0 +1,249 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Leo-Anderson
+
+
+ //@version=6
+indicator("Precision Pullback & Re-Entry Engine PRO [Leo]", overlay=true, max_lines_count=100, max_labels_count=100)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// INPUT SETTINGS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+gTrend = "Trend Engine"
+fastLen = input.int(21, "Fast EMA", minval=2, group=gTrend)
+slowLen = input.int(55, "Slow EMA", minval=5, group=gTrend)
+useHTF = input.bool(false, "Higher Timeframe Filter", group=gTrend)
+htfTF = input.timeframe("60", "Higher Timeframe", group=gTrend)
+
+gPull = "Pullback Engine"
+rsiLen = input.int(14, "RSI Length", minval=2, group=gPull)
+buyRSI = input.int(52, "BUY RSI Threshold", minval=1, maxval=99, group=gPull)
+sellRSI = input.int(48, "SELL RSI Threshold", minval=1, maxval=99, group=gPull)
+pullbackExpiry = input.int(12, "Pullback Valid Bars", minval=1, group=gPull)
+requireCandle = input.bool(true, "Candle Confirmation", group=gPull)
+
+gQuality = "Setup Quality"
+adxLen = input.int(14, "ADX Length", minval=2, group=gQuality)
+adxSmooth = input.int(14, "ADX Smoothing", minval=2, group=gQuality)
+minScore = input.int(60, "Minimum Setup Score", minval=0, maxval=100, group=gQuality)
+
+gTargets = "Automatic Targets"
+showTargets = input.bool(true, "Show Entry & Targets", group=gTargets)
+atrLen = input.int(14, "ATR Length", minval=1, group=gTargets)
+tp1Mult = input.float(1.0, "TP1 ATR", step=0.1, group=gTargets)
+tp2Mult = input.float(2.0, "TP2 ATR", step=0.1, group=gTargets)
+tp3Mult = input.float(3.0, "TP3 ATR", step=0.1, group=gTargets)
+lineBars = input.int(15, "Right Side Line Length", minval=3, maxval=100, group=gTargets)
+
+gDisplay = "Display"
+showEMA = input.bool(true, "Show EMAs", group=gDisplay)
+showPullback = input.bool(true, "Highlight Pullback", group=gDisplay)
+showDashboard = input.bool(true, "Show Dashboard", group=gDisplay)
+cooldown = input.int(8, "Signal Cooldown Bars", minval=0, group=gDisplay)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CORE CALCULATIONS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+fastEMA = ta.ema(close, fastLen)
+slowEMA = ta.ema(close, slowLen)
+rsi = ta.rsi(close, rsiLen)
+atr = ta.atr(atrLen)
+
+[plusDI, minusDI, adx] = ta.dmi(adxLen, adxSmooth)
+
+bullTrend = fastEMA > slowEMA and close > slowEMA
+bearTrend = fastEMA < slowEMA and close < slowEMA
+
+// Previous completed higher-timeframe EMA values
+htfFast = request.security(syminfo.tickerid, htfTF, ta.ema(close, fastLen)[1], lookahead=barmerge.lookahead_on)
+htfSlow = request.security(syminfo.tickerid, htfTF, ta.ema(close, slowLen)[1], lookahead=barmerge.lookahead_on)
+
+htfBull = htfFast > htfSlow
+htfBear = htfFast < htfSlow
+
+htfBuyOK = not useHTF or htfBull
+htfSellOK = not useHTF or htfBear
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// PULLBACK DETECTION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+bullPullbackBar = bullTrend and low <= fastEMA and close > slowEMA
+bearPullbackBar = bearTrend and high >= fastEMA and close < slowEMA
+
+var bool bullPullbackActive = false
+var bool bearPullbackActive = false
+
+var int bullPullbackBarIndex = na
+var int bearPullbackBarIndex = na
+
+// Reset when trend changes
+if not bullTrend
+    bullPullbackActive := false
+    bullPullbackBarIndex := na
+
+if not bearTrend
+    bearPullbackActive := false
+    bearPullbackBarIndex := na
+
+// Register pullbacks
+if bullPullbackBar and barstate.isconfirmed
+    bullPullbackActive := true
+    bullPullbackBarIndex := bar_index
+
+if bearPullbackBar and barstate.isconfirmed
+    bearPullbackActive := true
+    bearPullbackBarIndex := bar_index
+
+// Expire old setups
+if bullPullbackActive and not na(bullPullbackBarIndex) and bar_index - bullPullbackBarIndex > pullbackExpiry
+    bullPullbackActive := false
+    bullPullbackBarIndex := na
+
+if bearPullbackActive and not na(bearPullbackBarIndex) and bar_index - bearPullbackBarIndex > pullbackExpiry
+    bearPullbackActive := false
+    bearPullbackBarIndex := na
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// RE-ENTRY CONFIRMATION
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+bullReEntry = ta.crossover(close, fastEMA)
+bearReEntry = ta.crossunder(close, fastEMA)
+
+bullCandleOK = not requireCandle or close > open
+bearCandleOK = not requireCandle or close < open
+
+bullMomentum = rsi >= buyRSI and plusDI > minusDI
+bearMomentum = rsi <= sellRSI and minusDI > plusDI
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// SETUP QUALITY SCORE
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+buyScore = (bullTrend ? 25 : 0) + (bullMomentum ? 20 : 0) + (adx >= 20 ? 15 : 0) + (bullCandleOK ? 15 : 0) + (htfBull ? 25 : 0)
+sellScore = (bearTrend ? 25 : 0) + (bearMomentum ? 20 : 0) + (adx >= 20 ? 15 : 0) + (bearCandleOK ? 15 : 0) + (htfBear ? 25 : 0)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// SIGNAL COOLDOWN
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var int lastSignalBar = na
+
+canSignal = na(lastSignalBar) or bar_index - lastSignalBar > cooldown
+
+buySetup = bullPullbackActive and bullReEntry and bullMomentum and bullCandleOK and htfBuyOK and buyScore >= minScore
+sellSetup = bearPullbackActive and bearReEntry and bearMomentum and bearCandleOK and htfSellOK and sellScore >= minScore
+
+buySignal = buySetup and canSignal and barstate.isconfirmed
+sellSignal = sellSetup and canSignal and barstate.isconfirmed
+
+if buySignal
+    lastSignalBar := bar_index
+    bullPullbackActive := false
+    bullPullbackBarIndex := na
+
+if sellSignal
+    lastSignalBar := bar_index
+    bearPullbackActive := false
+    bearPullbackBarIndex := na
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ENTRY AND ATR TARGETS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var float entryPrice = na
+var float tp1 = na
+var float tp2 = na
+var float tp3 = na
+var int lastScore = na
+var string lastDirection = "WAITING"
+
+var line entryLine = na
+var line tp1Line = na
+var line tp2Line = na
+var line tp3Line = na
+
+var label entryLabel = na
+var label tp1Label = na
+var label tp2Label = na
+var label tp3Label = na
+
+if buySignal or sellSignal
+    if not na(entryLine)
+        line.delete(entryLine)
+        line.delete(tp1Line)
+        line.delete(tp2Line)
+        line.delete(tp3Line)
+        label.delete(entryLabel)
+        label.delete(tp1Label)
+        label.delete(tp2Label)
+        label.delete(tp3Label)
+
+    direction = buySignal ? 1.0 : -1.0
+
+    entryPrice := close
+    tp1 := entryPrice + direction * atr * tp1Mult
+    tp2 := entryPrice + direction * atr * tp2Mult
+    tp3 := entryPrice + direction * atr * tp3Mult
+
+    lastDirection := buySignal ? "BUY" : "SELL"
+    lastScore := buySignal ? buyScore : sellScore
+
+    if showTargets
+        entryLine := line.new(bar_index, entryPrice, bar_index + lineBars, entryPrice, color=color.white, width=2)
+        tp1Line := line.new(bar_index, tp1, bar_index + lineBars, tp1, color=color.lime, width=2)
+        tp2Line := line.new(bar_index, tp2, bar_index + lineBars, tp2, color=color.green, width=2)
+        tp3Line := line.new(bar_index, tp3, bar_index + lineBars, tp3, color=color.teal, width=2)
+
+        entryLabel := label.new(bar_index + lineBars, entryPrice, "ENTRY " + str.tostring(entryPrice, format.mintick), style=label.style_label_left, color=color.gray, textcolor=color.white)
+        tp1Label := label.new(bar_index + lineBars, tp1, "TP1 " + str.tostring(tp1, format.mintick), style=label.style_label_left, color=color.lime, textcolor=color.black)
+        tp2Label := label.new(bar_index + lineBars, tp2, "TP2 " + str.tostring(tp2, format.mintick), style=label.style_label_left, color=color.green, textcolor=color.white)
+        tp3Label := label.new(bar_index + lineBars, tp3, "TP3 " + str.tostring(tp3, format.mintick), style=label.style_label_left, color=color.teal, textcolor=color.white)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CHART DISPLAY
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+plot(showEMA ? fastEMA : na, "Fast EMA", color=color.aqua, linewidth=2)
+plot(showEMA ? slowEMA : na, "Slow EMA", color=color.orange, linewidth=2)
+
+plotshape(showPullback and bullPullbackBar, title="Bullish Pullback", style=shape.circle, location=location.belowbar, color=color.aqua, size=size.tiny)
+plotshape(showPullback and bearPullbackBar, title="Bearish Pullback", style=shape.circle, location=location.abovebar, color=color.orange, size=size.tiny)
+
+plotshape(buySignal, title="BUY", text="BUY", style=shape.labelup, location=location.belowbar, color=color.lime, textcolor=color.black, size=size.normal)
+plotshape(sellSignal, title="SELL", text="SELL", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, size=size.normal)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// TOP-RIGHT DASHBOARD
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+var table dash = table.new(position.top_right, 2, 7, border_width=1)
+
+if barstate.islast and showDashboard
+    trendText = bullTrend ? "BULLISH" : bearTrend ? "BEARISH" : "NEUTRAL"
+    pullbackText = bullPullbackActive ? "BULLISH PULLBACK" : bearPullbackActive ? "BEARISH PULLBACK" : "NONE"
+    momentumText = bullMomentum ? "BUYERS" : bearMomentum ? "SELLERS" : "NEUTRAL"
+    activeScore = bullPullbackActive ? buyScore : bearPullbackActive ? sellScore : nz(lastScore, 0)
+
+    table.cell(dash, 0, 0, "Leo RE-ENTRY", bgcolor=color.rgb(25,35,55), text_color=color.white)
+    table.cell(dash, 1, 0, "PRO", bgcolor=color.rgb(25,35,55), text_color=color.aqua)
+
+    table.cell(dash, 0, 1, "TREND", bgcolor=color.black, text_color=color.white)
+    table.cell(dash, 1, 1, trendText, bgcolor=bullTrend ? color.green : bearTrend ? color.red : color.gray, text_color=color.white)
+
+    table.cell(dash, 0, 2, "PULLBACK", bgcolor=color.black, text_color=color.white)
+    table.cell(dash, 1, 2, pullbackText, bgcolor=bullPullbackActive ? color.green : bearPullbackActive ? color.orange : color.gray, text_color=color.white)
+
+    table.cell(dash, 0, 3, "RSI", bgcolor=color.black, text_color=color.white)
+    table.cell(dash, 1, 3, str.tostring(rsi, "#.0"), bgcolor=color.black, text_color=color.white)
+
+    table.cell(dash, 0, 4, "ADX", bgcolor=color.black, text_color=color.white)
+    table.cell(dash, 1, 4, str.tostring(adx, "#.0"), bgcolor=color.black, text_color=color.white)
+
+    table.cell(dash, 0, 5, "SETUP SCORE", bgcolor=color.black, text_color=color.white)
+    table.cell(dash, 1, 5, str.tostring(activeScore) + "/100", bgcolor=activeScore >= minScore ? color.green : color.gray, text_color=color.white)
+
+    table.cell(dash, 0, 6, "LAST SIGNAL", bgcolor=color.black, text_color=color.white)
+    table.cell(dash, 1, 6, lastDirection, bgcolor=lastDirection == "BUY" ? color.green : lastDirection == "SELL" ? color.red : color.gray, text_color=color.white)
+
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ALERTS
+//━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+alertcondition(buySignal, title="BUY Re-Entry", message="Leo Precision Re-Entry: Confirmed BUY setup.")
+alertcondition(sellSignal, title="SELL Re-Entry", message="Leo Precision Re-Entry: Confirmed SELL setup.")
+alertcondition(bullPullbackBar and barstate.isconfirmed, title="Bullish Pullback", message="Leo Engine: Bullish trend pullback detected.")
+alertcondition(bearPullbackBar and barstate.isconfirmed, title="Bearish Pullback", message="Leo Engine: Bearish trend pullback detected.")
+

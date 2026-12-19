@@ -189,7 +189,7 @@ def check_volume_spike(candles: list, pair: str, tf: str) -> Optional[dict]:
         'source':        'live',
         'setup_type':    'VOLUME_SPIKE_PUMP',
         'indicators': {
-            'rsi':              0.0,
+            'rsi':              float(round(float(talib.RSI(np.array([float(c['close']) for c in candles], dtype=np.float64), timeperiod=14)[-1]), 1)) if len(candles) >= 15 else 0.0,
             'rsi_4h':           None,
             'rsi_1d':           None,
             'emaStack':         'N/A',
@@ -200,7 +200,7 @@ def check_volume_spike(candles: list, pair: str, tf: str) -> Optional[dict]:
             'patternScore':     0,
             'fvgScore':         0,
             'structScore':      conf // 3,
-            'adx':              0.0,
+            'adx':              float(round(float(talib.ADX(np.array([float(c['high']) for c in candles], dtype=np.float64), np.array([float(c['low']) for c in candles], dtype=np.float64), np.array([float(c['close']) for c in candles], dtype=np.float64), timeperiod=14)[-1]), 1)) if len(candles) >= 15 else 0.0,
             'adx_strong':       False,
             'bb_pos':           0.9,
             'at_lower_bb':      False,

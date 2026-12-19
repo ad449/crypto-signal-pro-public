@@ -1,0 +1,33 @@
+; CSP_Engine parameter set — CryptoSignal Pro engine-tuned values
+; Load in MT5 Strategy Tester → Expert: CSP_Engine → Load (this .set file)
+; Session hours are BROKER/SERVER time:
+;   Broker GMT+2 (most MT5 brokers): 06 / 17  (= 04-15 UTC = 9AM-8PM PKT)
+;   Broker GMT+3 (summer):           07 / 18
+;   If your broker prints PKT time:  09 / 20
+; SessionOpenHour/SessionCloseHour are selected in the Inputs tab after load.
+
+EnableBearPullback=true
+EnableBullPullback=true
+EnablePeakReversal=true
+EnableSessionGate=true
+RSI_Low=40.0
+RSI_High=52.0
+BullRSI_Low=38.0
+BullRSI_High=58.0
+ADX_Min=18.0
+ADX_Max_Peak=30.0
+EMA20SlopePct=0.3
+EMA21TouchPct=0.012
+EMA50TouchPct=0.02
+PeakDropPct=12.0
+PeakHotRSI=62.0
+ATR_SL_Mult=1.5
+RR_Target=2.3
+TrailActivateR=0.8
+TrailStepR=0.5
+FixedLots=0.1
+RiskPercent=1.0
+SessionOpenHour=6
+SessionCloseHour=17
+Magic=20261218
+NewBarCooldown=3

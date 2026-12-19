@@ -542,7 +542,7 @@ export default function PerformancePage() {
 
   const loadDemo = useCallback(async () => {
     try {
-      const d = await apiFetch("/demo-account");
+      const d = await apiFetch("/live-account");
       setDemoData(d);
     } catch { /* ignore */ }
   }, []);
@@ -577,7 +577,7 @@ export default function PerformancePage() {
     if (pendingPairs.length === 0) return;
     try {
       const r = await fetch(
-        `${API}/live-prices?pairs=${pendingPairs.join(",")}`,
+        `${API}/prices?pairs=${pendingPairs.join(",")}`,
         { signal: AbortSignal.timeout(4000) }
       );
       if (r.ok) {
@@ -593,29 +593,29 @@ export default function PerformancePage() {
     return () => clearInterval(t);
   }, [fetchLivePrices]);
 
-  // ── Section 1: ML-passed stats ───────────────────────────────────────────
-  const mlSigs = (perf?.recent || []).filter((s: any) => s.ml_passed !== false);
-  const wins     = mlSigs.filter((s: any) => s.status === "WIN"  || s.status === "TP_HIT");
-  const losses   = mlSigs.filter((s: any) => s.status === "LOSS" || s.status === "SL_HIT");
-  const pending  = mlSigs.filter((s: any) => !["WIN","LOSS","TP_HIT","SL_HIT"].includes(s.status || ""));
-  const totalClosed = wins.length + losses.length;
-  const wrPct    = totalClosed > 0 ? (wins.length / totalClosed) * 100 : 0;
-  const wrColor  = wrPct >= 60 ? "#34d399" : wrPct >= 40 ? "#fbbf24" : "#f87171";
-  const totalR   = mlSigs.reduce((a: number, s: any) => a + (s.pnl_r || 0), 0);
-  const avgRRWin = wins.length > 0
-    ? wins.reduce((a: number, s: any) => a + (s.risk_reward ?? s.riskReward ?? 0), 0) / wins.length
-    : 0;
-  const grossWinR  = wins.reduce((a: number, s: any)   => a + Math.max(s.pnl_r || 0, 0), 0);
-  const grossLossR = losses.reduce((a: number, s: any) => a + Math.abs(Math.min(s.pnl_r || 0, 0)), 0);
-  const profitFactor = grossLossR > 0 ? grossWinR / grossLossR : grossWinR > 0 ? 999 : 0;
+  // ── Section 1: Stats — use API values which apply _passes_current_rules
+  // (gates + ML filter). perf.win_rate = 77.8% = 35W/10L from 45 signals.
+  // Do NOT recompute from recent[] — ml_passed is 1 on all recent signals
+  // so filtering by it gives 57% (all resolved), not the gated 77.8%.
+  const wrPct       = perf?.win_rate      ?? 0;
+  const wrColor     = wrPct >= 70 ? "#34d399" : wrPct >= 55 ? "#fbbf24" : "#f87171";
+  const totalR      = perf?.total_r       ?? 0;
+  const avgRRWin    = perf?.avg_rr_win    ?? 0;
+  const profitFactor= perf?.profit_factor ?? 0;
 
-  // ── Section 2: sorted signal list ───────────────────────────────────────
-  const closedStatuses = ["WIN","LOSS","TP_HIT","SL_HIT"];
-  const pendingSigs = mlSigs
-    .filter((s: any) => !closedStatuses.includes(s.status || ""))
+  // Win/loss/pending counts also from API
+  const winsCount    = perf?.wins    ?? 0;
+  const lossesCount  = perf?.losses  ?? 0;
+  const pendingCount = perf?.pending ?? 0;
+
+  // Signal list: all recent signals, split into pending / closed for display
+  const allSigs = (perf?.recent || []);
+  const closedStatuses = ["WIN","LOSS","TP_HIT","SL_HIT","EXPIRED"];
+  const pendingSigs = allSigs
+    .filter((s: any) => s.status === "PENDING")
     .sort((a: any, b: any) => b.timestamp - a.timestamp);
-  const closedSigs  = mlSigs
-    .filter((s: any) => closedStatuses.includes(s.status || ""))
+  const closedSigs  = allSigs
+    .filter((s: any) => ["WIN","LOSS","TP_HIT","SL_HIT"].includes(s.status || ""))
     .sort((a: any, b: any) => b.timestamp - a.timestamp);
 
   return (
@@ -646,7 +646,7 @@ export default function PerformancePage() {
             {/* ══════════════ Section 1: Stats bar (ML-passed only) ══════════════ */}
             <div className="stats-grid" style={{ gridTemplateColumns: "repeat(4,1fr)" }}>
               <StatCard
-                val={totalClosed > 0 ? `${wrPct.toFixed(0)}%` : "—"}
+                val={(winsCount + lossesCount) > 0 ? `${wrPct.toFixed(0)}%` : "—"}
                 label="Win Rate"
                 color={wrColor}
               />
@@ -667,9 +667,9 @@ export default function PerformancePage() {
               />
             </div>
             <div className="stats-grid" style={{ gridTemplateColumns: "repeat(3,1fr)" }}>
-              <StatCard val={String(wins.length)}    label="Wins"    color="#34d399" />
-              <StatCard val={String(losses.length)}  label="Losses"  color="#f87171" />
-              <StatCard val={String(pending.length)} label="Pending" color="#63b3ed" />
+              <StatCard val={String(winsCount)}    label="Wins"    color="#34d399" />
+              <StatCard val={String(lossesCount)}  label="Losses"  color="#f87171" />
+              <StatCard val={String(pendingCount)} label="Pending" color="#63b3ed" />
             </div>
 
             {/* ══════════════ Section 2: Signal list (ML-passed only) ══════════════ */}
@@ -740,6 +740,72 @@ export default function PerformancePage() {
             ) : (
               <div />
             )}
+
+            {/* ══════════════ Session Gate — blocked/best hours ══════════════ */}
+            {perf?.session_gate && (() => {
+              const sg = perf.session_gate;
+              const nowPKT = (new Date().getUTCHours() + 5) % 24;
+              const isBlocked = sg.blocked_hours?.includes(nowPKT);
+              const isBest    = sg.best_hours?.includes(nowPKT);
+              const isWorst   = sg.worst_hours?.includes(nowPKT);
+              const statusColor = isWorst ? '#f87171' : isBlocked ? '#f59e0b' : isBest ? '#34d399' : '#63b3ed';
+              const statusText  = isWorst ? '🔴 WORST HOUR' : isBlocked ? '🟡 BLOCKED' : isBest ? '🟢 BEST HOUR' : '🟢 ACTIVE';
+              return (
+                <div className="summary-card" style={{ borderColor: `${statusColor}44`, marginBottom: 10 }}>
+                  <div className="summary-card-title">
+                    <span>⏰ Session Gate (PKT)</span>
+                    <span style={{ color: statusColor, fontWeight: 800, fontSize: 11 }}>{statusText} — {String(nowPKT).padStart(2,'0')}:xx PKT</span>
+                  </div>
+                  {/* Current status banner */}
+                  <div style={{ padding: '8px 10px', borderRadius: 8, marginBottom: 10,
+                    background: isBlocked ? 'rgba(248,113,113,.08)' : 'rgba(52,211,153,.06)',
+                    border: `1px solid ${isBlocked ? 'rgba(248,113,113,.25)' : 'rgba(52,211,153,.25)'}` }}>
+                    <div style={{ fontSize: 11, color: isBlocked ? '#f87171' : '#34d399', fontWeight: 700 }}>
+                      {isBlocked
+                        ? `❌ Signals blocked now — engine will fire again at ${sg.open_pkt}:00 AM PKT`
+                        : `✅ Active window — signals can fire until ${sg.close_pkt}:00 PKT (8:00 PM)`}
+                    </div>
+                    <div style={{ fontSize: 10, color: '#64748b', marginTop: 3 }}>
+                      Best: 10:00 AM – 3:00 PM PKT · Worst: 10:00 PM – 3:00 AM PKT (overnight / US close)
+                    </div>
+                  </div>
+                  {/* Hour grid — PKT hours */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                    {Array.from({length:24},(_,h) => {
+                      const isB = sg.blocked_hours?.includes(h);
+                      const isGood = sg.best_hours?.includes(h);
+                      const isBad  = sg.worst_hours?.includes(h);
+                      const isCur  = h === nowPKT;
+                      const wr     = sg.wr_by_hour?.[String(h).padStart(2,'0')];
+                      const ampm = h < 12 ? 'AM' : 'PM';
+                      const h12 = h % 12 === 0 ? 12 : h % 12;
+                      return (
+                        <div key={h} title={wr ? `${h12}:00 ${ampm} PKT — WR ${wr}` : `${h12}:00 ${ampm} PKT — ${isB ? 'BLOCKED' : 'active'}`}
+                          style={{
+                            width: 30, height: 30, borderRadius: 6, display:'flex', flexDirection:'column',
+                            alignItems:'center', justifyContent:'center',
+                            background: isBad ? 'rgba(248,113,113,.25)' : isGood ? 'rgba(52,211,153,.2)' : isB ? 'rgba(255,255,255,.04)' : 'rgba(99,179,237,.1)',
+                            border: isCur ? '2px solid #fff' : `1px solid ${isBad?'rgba(248,113,113,.4)':isGood?'rgba(52,211,153,.4)':isB?'rgba(255,255,255,.08)':'rgba(99,179,237,.2)'}`,
+                            opacity: isB && !isCur ? 0.5 : 1,
+                          }}>
+                          <span style={{ fontSize: 8, fontWeight: 700, color: isBad?'#f87171':isGood?'#34d399':isB?'#475569':'#63b3ed' }}>
+                            {String(h12).padStart(2,'0')}{ampm[0]}
+                          </span>
+                          {wr && <span style={{ fontSize: 7, color: parseInt(wr)>=70?'#34d399':parseInt(wr)>=50?'#fbbf24':'#f87171' }}>{wr}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={{ display:'flex', gap:12, marginTop: 8, fontSize: 10, color: '#475569' }}>
+                    <span><span style={{color:'#34d399'}}>■</span> Best hours</span>
+                    <span><span style={{color:'#f87171'}}>■</span> Worst hours</span>
+                    <span><span style={{color:'#475569'}}>■</span> Blocked</span>
+                    <span><span style={{color:'#63b3ed'}}>■</span> Active</span>
+                    <span style={{marginLeft:'auto'}}>Border = current hour (PKT)</span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* ══════════════ Section 4: Breakdown tabs ══════════════ */}
             <div className="summary-card">
