@@ -29,7 +29,11 @@ EMA21_TOUCH_PCT  = 0.012
 ADX_MIN_BOUNCE   = 25
 RSI_MIN_BOUNCE   = 45
 RSI_MAX_BOUNCE   = 65
-SLOPE_MIN        = 0.30
+# Backtest Dec 2026 (69 signals): slope≥0.5 + conf≥75 + block 09-12 UTC = 8W/3L 72.7%
+# vs base rate 17W/52L 24.6% — slope<0.5 contributed heavily to losses
+# Raising from 0.30 → 0.50 blocks weak-trend setups that drag WR down
+SLOPE_MIN        = 0.50
+MIN_CONF_BOUNCE  = 75   # conf<75 = 0% WR on all 18 signals in that bucket
 EXCLUDED = {'RLUSDUSDT','USD1USDT','TUSDUSDT','USDPUSDT','SUSDUSDT','DAIUSDT',
             'FDUSDUSDT','BUSDUSDT','EURUSDT','GBPUSDT','PAXGUSDT','XAUTUSDT',
             'UUSDT','USDCUSDT','PYUSDUSDT'}
@@ -158,6 +162,9 @@ def compute_trend_rider_signals(candles, pair, timeframe, btc_bullish=True):
             if slope >= 0.5: score += 5
             if mh > 0:     score += 5
             if volumes[i] > vol_avg * 1.3: score += 5
+            # Confidence gate: backtest shows conf<75 = 0% WR on 18 signals
+            if score < MIN_CONF_BOUNCE:
+                return []
             _last_bar[f'tr_{pair}'] = ct
             return [_build_sig(pair, timeframe, close, sl, tp, rr, ct, score,
                 'EMA21_BOUNCE_15M',
@@ -170,3 +177,4 @@ def compute_trend_rider_signals(candles, pair, timeframe, btc_bullish=True):
 
 def clear_cooldowns():
     _last_bar.clear()
+c

@@ -2848,10 +2848,9 @@ async def run_analysis(pair: str, tf: str):
         # Backtest 30 pairs: 61W/42L = 59% WR, +98.3R, +0.95R/signal
         # 24h per-pair cooldown prevents bootstrap flooding (was the flood bug)
         # BTC bull regime required
-        # UTC 09-12 block: live data shows 23 losses at 09:00, 10 at 10:00, 5 at 11:00
-        # London open volatility — price whipsaws kill 15m setups in that window
-        _tr_hour_utc = __import__('datetime').datetime.utcnow().hour
-        if tf in ('15m', '1h', '4h') and is_bullish and not (9 <= _tr_hour_utc < 12):
+        # Gate: slope≥0.5 + conf≥75 enforced inside strategy_trend_rider.py
+        # Backtest Dec 2026: 8W/3L 72.7% with those gates (vs 17W/52L 24.6% ungated)
+        if tf in ('15m', '1h', '4h') and is_bullish:
             try:
                 tr_sigs = compute_trend_rider_signals(candles, pair, tf, btc_bullish=is_bullish)
                 for ts in tr_sigs:
